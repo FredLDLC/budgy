@@ -867,7 +867,7 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.16.0";
+const BUDGY_VERSION = "1.16.1";
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -1167,6 +1167,12 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
     if (tooLong) setAlertMsg("Claude s'ouvre sur une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez.");
   };
+  // 🌍 Ouvre l'article sur LDLC.com : recherche par Ref LDLC (redirige vers la fiche), sinon par Ref partenaire.
+  const voirSurLdlc = p => {
+    const ref = (p.refLdlc||"").trim() || (p.sku||"").trim();
+    if (!ref) return setAlertMsg("Une référence partenaire ou LDLC est requise.");
+    window.open("https://www.ldlc.com/recherche/" + encodeURIComponent(ref) + "/", "_blank", "noopener");
+  };
   // 🔎 Chercher les AR : Claude cherche sur LDLC.com la réf LDLC des produits qui ont une ref partenaire et pas encore de réf LDLC.
   const chercherAR = async () => {
     const skus = [...new Set(form.products.filter(p=>(p.sku||"").trim()&&!(p.refLdlc||"").trim()).map(p=>p.sku.trim()))];
@@ -1205,6 +1211,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     { key:"sku",         label:"Ref partenaire", w:150 },
     { key:"refLdlc",     label:"Ref LDLC",       w:150 },
     { key:"designation", label:"Désignation",     w:null },
+    { key:"_web",        label:"",                w:40 },
     { key:"budget",      label:"Budget HT",       w:80, type:"number" },
     { key:"_ttc",        label:"Budget TTC",      w:80, readOnly:true },
     ...(isNonEur?[{ key:"_hteur",  label:"Budget HT (€)",  w:90, readOnly:true },{ key:"_ttceur", label:"Budget TTC (€)", w:90, readOnly:true }]:[]),
@@ -1372,7 +1379,11 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
                     <tr key={i}>
                       {COLS.map(c=>(
                         <td key={c.key} style={{ padding:"3px 3px" }}>
-                          {c.check?(
+                          {c.key==="_web"?(
+                            <div style={{ display:"flex", justifyContent:"center", alignItems:"center", height:32 }}>
+                              <button onClick={()=>voirSurLdlc(p)} title="Voir l'article sur LDLC.com" style={{ background:"none", border:"none", cursor:"pointer", fontSize:17, padding:2, lineHeight:1 }}>🌍</button>
+                            </div>
+                          ):c.check?(
                             <div style={{ display:"flex", justifyContent:"center", alignItems:"center", height:32 }}>
                               <input type="checkbox" checked={barreOf(p)} onChange={e=>changeProd(i,"prixBarre",e.target.checked)} title="Si la case est décochée, le prix remisé s'affiche directement" style={{ accentColor:"#3b82f6", width:16, height:16, cursor:"pointer" }} />
                             </div>
