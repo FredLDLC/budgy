@@ -2,6 +2,11 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.14.3
+- Exécuter vérifie d'abord que l'onglet Budgy est à jour : si une version plus récente est en ligne, un message demande de recharger la page (évite de lancer un ancien script)
+- Le script renvoie sa version, que Claude indique dans son compte-rendu
+- Constante BUDGY_VERSION à mettre à jour à chaque version
+
 ## v1.14.2
 - Programmation back-office : la vérification après création repère la nouvelle promo en comparant la liste avec celle relevée avant (date de création comprise), au lieu d'exiger une correspondance parfaite. Relecture jusqu'à 8 fois, à 2 s d'intervalle
 - Si la promo créée diffère de la demande (dates, prix, enseignes), elle compte comme créée avec le statut « créée (écart) » et le détail ; le traitement s'arrête là et l'opération passe quand même en « programmé »
