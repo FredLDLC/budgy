@@ -2,6 +2,17 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.14.0
+- Programmation back-office : Claude n'interprète plus une procédure pas à pas. Budgy génère un script prêt à l'emploi que Claude exécute en un seul appel dans un onglet gestionweb : création des promos par la même requête que le formulaire « Ajouter une promotion », puis vérification dans la liste
+- Contrôle préalable de toutes les lignes avant toute création : réf inconnue, financement > 50 % du prix promo TTC (bloqué par le back-office), promo existante qui chevauche la période sur au moins une des enseignes. Au moindre problème, rien n'est créé et le processus est interrompu
+- Pendant la création, arrêt à la première erreur (les promos déjà créées sont listées)
+- Statut « programmé » automatique : si au moins une promo est créée, Claude ouvre Budgy (adresse #programme-<id>), qui enregistre la date. Si un onglet Budgy est déjà ouvert, c'est lui qui enregistre (pas d'écrasement), fenêtre d'édition comprise
+- Bouton « ✅ Marquer comme programmé » supprimé ; le bouton « ▶️ Exécuter » prend sa place (en bas à droite). Exécuter enregistre d'abord l'opération
+- Mention « Programmé dans le backoffice le jj/mm/aaaa » en rouge (fenêtre de programmation et en-tête de l'opération)
+- Option « Confirmer chaque produit » supprimée (incompatible avec le script). « Tester sur le premier produit » reste cochée par défaut pendant la phase de mise au point
+- Avertissement si l'opération inclut Materiel.net (pas de case dans le formulaire back-office)
+- Liste des produits : colonne « Prix promo TTC » déplacée entre « Budget TTC » et « Ventes »
+
 ## v1.13.0
 - Fenêtre "Programmer dans le backoffice" : les enseignes et la période ne sont plus répétées (déjà saisies dans l'opération)
 - Le bouton "Copier les instructions pour Claude" devient "▶️ Exécuter" : il ouvre l'application Claude Desktop sur une nouvelle conversation avec la demande déjà remplie (lien claude://). Au-delà d'environ 13 500 caractères, les instructions passent par le presse-papiers

@@ -896,39 +896,42 @@ function checkBackofficeLines(form) {
   });
 }
 
-function buildBackofficePrompt(form, lines, { testFirst, confirmEach }) {
+// Script exécuté par Claude in Chrome dans un onglet gestionweb : contrôle toutes les lignes (réf, financement, chevauchements),
+// puis crée les promos en appelant directement produit_promo_add.asp (même requête que le formulaire) et vérifie la liste.
+const BO_SCRIPT = "await (async()=>{\nconst C=__CFG__;\nconst B='/produits/general/', dec=new TextDecoder('windows-1252');\nconst get=async u=>{const r=await fetch(B+u,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return dec.decode(await r.arrayBuffer());};\nconst dt=(s,eod)=>{const m=String(s).match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})(?:\\s+(\\d{2}):(\\d{2}))?/);if(!m)return null;return new Date(+m[3],m[2]-1,+m[1],m[4]!=null?+m[4]:(eod?23:0),m[5]!=null?+m[5]:(eod?59:0));};\nconst iso=s=>{const[a,b]=s.split('T'),d=a.split('-'),t=b.split(':');return new Date(+d[0],d[1]-1,+d[2],+t[0],+t[1]);};\nconst fmt=d=>d.toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});\nconst S=Object.keys(C.sites).filter(k=>C.sites[k]).sort(), OS=iso(C.start), OE=iso(C.end);\nconst list=async ref=>{\n  const h=await get('produit_promo.asp?code='+encodeURIComponent(ref)+'&panorama=1');\n  if(h.indexOf('Ajouter une promotion')<0)throw new Error('liste des promos illisible (session back-office expir\u00e9e ?)');\n  const d=new DOMParser().parseFromString(h,'text/html');\n  return[...d.querySelectorAll('tr')].filter(r=>r.cells.length>4&&/Modifier/.test(r.cells[0].textContent)).map(r=>{\n    const c=[...r.cells].map(x=>x.textContent.trim());\n    return{s:dt(c[1]),e:dt(c[2],true),txt:c[1]+' \u2192 '+c[2],sites:[...r.querySelectorAll('img')].map(i=>((i.getAttribute('src')||'').match(/favicon_(\\d+)/)||[])[1]).filter(Boolean).sort(),prix:parseFloat(c[4].replace(/[^\\d,.]/g,'').replace(',','.'))};\n  });\n};\nconst out={statut:'',lignes:[],budgyUrl:''};\nconst L=C.lignes.map(l=>({...l}));\n// 1. Contr\u00f4le de toutes les lignes avant de cr\u00e9er quoi que ce soit\nfor(const l of L){\n  const pb=[];\n  const p=parseFloat(l.prix), f=l.fin===''?null:parseFloat(l.fin);\n  if(!(p>0))pb.push('prix promo invalide');\n  if(f!==null&&(!(f>=0)||f>0.5*p))pb.push('financement sup\u00e9rieur \u00e0 50 % du prix promo TTC (bloqu\u00e9 par le back-office)');\n  try{\n    const t=await get('histo_prix.asp?id='+encodeURIComponent(l.ref));\n    const title=(t.match(/<title>([\\s\\S]*?)<\\/title>/i)||[])[1];\n    if(!title||!title.trim())pb.push('r\u00e9f introuvable dans le back-office');\n    else{\n      const ex=await list(l.ref); l.avant=ex.length;\n      if(ex.some(x=>!x.s||!x.e))pb.push('une promo existante a des dates illisibles');\n      ex.filter(x=>x.s&&x.e&&x.s<=OE&&x.e>=OS&&x.sites.some(s=>S.includes(s))).forEach(x=>pb.push('chevauchement avec la promo existante du '+x.txt+' (enseignes '+x.sites.join(',')+', '+x.prix+' \u20ac)'));\n    }\n  }catch(e){pb.push(e.message);}\n  if(pb.length)out.lignes.push({ref:l.ref,statut:'probl\u00e8me',commentaire:pb.join(' ; ')});\n}\nif(out.lignes.length||C.dry){out.statut=out.lignes.length?'interrompu':'controle_ok';out.message=out.lignes.length?'Processus interrompu : rien n\\'a \u00e9t\u00e9 cr\u00e9\u00e9.':'Contr\u00f4le OK (mode test \u00e0 blanc, rien cr\u00e9\u00e9).';return out;}\n// 2. Cr\u00e9ation\nconst created=[];\nconst create=async(from,to)=>{\n  for(let i=from;i<to;i++){\n    const l=L[i];\n    const q=new URLSearchParams({maj:'1',mode:'add',code:l.ref,panorama:'1',PPO_ID:'',sites:S.join(','),prixpromottc:parseFloat(l.prix).toFixed(2),pourcentage:''});\n    if(C.prixBarre)q.append('norefprice','1');\n    q.append('quantitemax','');q.append('quantitemaxsite','');q.append('quantitemaxglobale','');\n    q.append('financementparpieceht',l.fin===''?'':parseFloat(l.fin).toFixed(2));\n    S.forEach(s=>q.append(s,s));\n    q.append('startdate',C.start);q.append('enddate',C.end);\n    let err='';\n    try{\n      await get('produit_promo_add.asp?'+q.toString());\n      const ex=await list(l.ref);\n      const ok=ex.length>l.avant&&ex.some(x=>x.s&&x.e&&x.s.getTime()===OS.getTime()&&x.e.getTime()===OE.getTime()&&Math.abs(x.prix-parseFloat(l.prix))<0.005&&x.sites.join()===S.join());\n      if(!ok)err='promo non retrouv\u00e9e dans la liste apr\u00e8s validation';\n    }catch(e){err=e.message;}\n    if(err){out.lignes.push({ref:l.ref,statut:'erreur',commentaire:err+'. Arr\u00eat : les lignes suivantes n\\'ont pas \u00e9t\u00e9 trait\u00e9es.'});for(let j=i+1;j<L.length;j++)out.lignes.push({ref:L[j].ref,statut:'non trait\u00e9e',commentaire:'arr\u00eat apr\u00e8s erreur'});return false;}\n    created.push(l.ref);\n    out.lignes.push({ref:l.ref,statut:'cr\u00e9\u00e9e',commentaire:fmt(OS)+' \u2192 '+fmt(OE)+', '+parseFloat(l.prix).toFixed(2)+' \u20ac TTC, enseignes '+S.join(',')});\n  }\n  return true;\n};\nconst finish=allOk=>{\n  out.statut=allOk?'termine':'arrete';\n  out.budgyUrl=created.length?C.budgy+'#programme-'+encodeURIComponent(C.opId):'';\n  return out;\n};\nconst reloadList=()=>{try{const f=document.querySelector('iframe[name=\"produit_promo-edit\"]');if(f)f.contentWindow.location.reload();}catch(e){}};\nif(C.testFirst&&L.length>1){\n  const ok=await create(0,1);\n  if(!ok)return finish(false);\n  reloadList();\n  window.__budgyBO={suite:async()=>{out.lignes=out.lignes.filter(x=>x.statut==='cr\u00e9\u00e9e');const ok2=await create(1,L.length);return finish(ok2);}};\n  out.statut='test';out.message='Premi\u00e8re promo cr\u00e9\u00e9e. Apr\u00e8s validation, lancer : await window.__budgyBO.suite()';\n  return out;\n}\nconst ok=await create(0,L.length);\nreloadList();\nreturn finish(ok);\n})()";
+
+function buildBackofficePrompt(form, lines, { testFirst }) {
   const ok = lines.filter(l=>!l.errs.length);
-  const ens = BO_SITES.filter(s=>(form.enseignes||[]).includes(s.value));
-  const ids = Object.fromEntries(BO_SITES.filter(s=>s.id).map(s=>[s.id,(form.enseignes||[]).includes(s.value)]));
+  const sites = Object.fromEntries(BO_SITES.filter(s=>s.id).map(s=>[s.id,(form.enseignes||[]).includes(s.value)]));
   const name = [form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ");
-  const data = ok.map(l=>({ ref:l.ref, designation:l.designation.slice(0,40), prixpromottc:l.prix.toFixed(2), financementparpieceht:l.finEur?l.finEur.toFixed(2):"", startdate:form.dateStart+"T00:00", enddate:form.dateEnd+"T23:59" }));
+  const cfg = {
+    opId: form.id, budgy: window.location.origin + window.location.pathname,
+    sites, prixBarre: form.prixBarre!==false,
+    start: form.dateStart+"T00:00", end: form.dateEnd+"T23:59", testFirst: !!testFirst,
+    lignes: ok.map(l=>({ ref:l.ref, prix:l.prix.toFixed(2), fin:l.finEur?l.finEur.toFixed(2):"" })),
+  };
+  const script = BO_SCRIPT.replace("__CFG__", JSON.stringify(cfg));
   const steps = [
-    `Programme dans le back-office LDLC, avec Claude in Chrome, les ${ok.length} promotion(s) de l'opération Budgy « ${name} » (préparé le ${displayDate(today())}).`,
+    `Programme dans le back-office LDLC, avec Claude in Chrome, l'opération Budgy « ${name} » : ${ok.length} promo(s), du ${displayDate(form.dateStart)} au ${displayDate(form.dateEnd)}.`,
+    "Tout le travail est fait par le script ci-dessous : ne remplis aucun formulaire à la main, ne lis pas la page en entier, pas de capture sauf à l'étape 3.",
     "",
-    "Paramètres communs à toutes les lignes :",
-    `- Prix barré = case « Promo » (norefprice) : ${form.prixBarre!==false?"cochée (true)":"décochée (false)"}`,
-    `- Enseignes : ${ens.map(s=>s.label||s.value).join(", ")}, soit les cases ${JSON.stringify(ids)}`+((form.enseignes||[]).includes("Materiel.net")?" + la case libellée « Materiel.net » (id à repérer dans le formulaire ; si elle n'existe pas pour une réf, le signaler)":""),
-    `- Période : du ${displayDate(form.dateStart)} 00:00 au ${displayDate(form.dateEnd)} 23:59`,
+    `1. Ouvre un nouvel onglet sur http://gestionweb:81/produits/general/histo_prix.asp?id=${ok[0]?.ref||""} . Si une page demande identifiant et mot de passe : arrête-toi, demande-moi de me connecter, puis reprends.`,
+    "2. Exécute le script tel quel avec l'outil JavaScript, en un seul appel, dans cet onglet. Il renvoie un JSON (statut, lignes, budgyUrl).",
+    "3. Selon « statut » :",
+    "   - interrompu : dis-moi que le processus a été interrompu et que rien n'a été créé, avec le tableau des problèmes. Ne va pas plus loin.",
+    "   - test : fais une capture de l'onglet (la liste des promos vient d'être rechargée), montre-la-moi et attends mon feu vert. Ensuite exécute « await window.__budgyBO.suite() » dans le même onglet, sans le recharger, et continue avec son résultat.",
+    "   - termine ou arrete : passe à l'étape 4.",
+    "4. Si budgyUrl n'est pas vide, ouvre cette adresse dans le même onglet : Budgy passe l'opération en « programmé ». Vérifie qu'un bandeau de confirmation s'affiche.",
+    "5. Compte-rendu sous forme de tableau : réf, statut, commentaire (champ « lignes »). Si le statut est « arrete », précise que les promos marquées « créée » existent bien dans le back-office et que le traitement s'est arrêté à la première erreur.",
     "",
-    "Procédure pour chaque ligne :",
-    "1. Dans un nouvel onglet, ouvrir http://gestionweb:81/produits/general/histo_prix.asp?id=<ref> (onglet Gestion prix). Si une page demande identifiant et mot de passe : s'arrêter et me demander de me connecter moi-même, puis reprendre.",
-    "2. Noter les promos déjà listées pour cette réf. Si l'une chevauche la période et une des enseignes, le signaler dans le compte-rendu (ne rien supprimer).",
-    "3. Cliquer sur le lien « Ajouter une promotion » : le formulaire s'ouvre dans l'iframe name=\"produit_promo-edit\". Travailler dans le document de cette iframe (JavaScript), les clics par coordonnées y sont peu fiables.",
-    "4. Renseigner prixpromottc (laisser pourcentage vide) et financementparpieceht (vide si non fourni). Mettre la case norefprice exactement selon les paramètres communs.",
-    "5. Enseignes : cases id 470027 LDLC.com, 470029 LDLC.pro, 471000 Rue du Commerce, 470099 TopAchat. Attention : cocher LDLC.com coche automatiquement LDLC.pro et Rue du Commerce. Traiter d'abord 470027, puis ajuster chaque autre case avec .click() seulement si son état diffère de la valeur voulue, et vérifier à la fin que toutes les cases et le champ caché \"sites\" correspondent exactement.",
-    "6. startdate et enddate (datetime-local) : affecter la valeur puis déclencher les événements input et change.",
-    "7. Relire tout le formulaire. Cliquer sur « Valider (par …) » puis vérifier que la promo apparaît en tête de la liste avec les bonnes dates, le bon prix et les bonnes enseignes.",
-    "8. En cas d'erreur sur une ligne, ne pas valider de formulaire incomplet : passer à la suivante et noter la raison.",
+    "Script :",
+    script,
   ];
-  if (testFirst) steps.push("", "Commence par la première ligne seulement : montre-moi une capture de la promo créée et attends mon feu vert avant de traiter les suivantes.");
-  if (confirmEach) steps.push("", "Pour chaque ligne, montre-moi le formulaire rempli et attends ma confirmation avant de cliquer sur Valider.");
-  steps.push("", "À la fin, donne un compte-rendu sous forme de tableau : réf, statut (créée / erreur / chevauchement signalé), commentaire. Si tout est créé, rappelle-moi de cliquer sur « Marquer comme programmé » dans Budgy.", "", "Lignes (une par promo) :", data.map(d=>JSON.stringify(d)).join("\n"));
   return steps.join("\n");
 }
 
-function BackofficeModal({ form, setField, onMarkDone, onClose }) {
+function BackofficeModal({ form, setField, onEnsureSaved, onClose }) {
   const [testFirst, setTestFirst] = useState(true);
-  const [confirmEach, setConfirmEach] = useState(false);
   const [copied, setCopied] = useState(false);
   const [showText, setShowText] = useState(false);
   const lines = checkBackofficeLines(form);
@@ -939,7 +942,8 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
   if (!ens.length) opErrs.push("Cochez au moins une enseigne.");
   if (!ok.length) opErrs.push("Aucun produit prêt : il faut une Ref LDLC (code AR) et un prix promo TTC.");
   const canCopy = !opErrs.length;
-  const text = canCopy ? buildBackofficePrompt(form, lines, { testFirst, confirmEach }) : "";
+  const text = canCopy ? buildBackofficePrompt(form, lines, { testFirst }) : "";
+  const noBoSite = (form.enseignes||[]).filter(e=>BO_SITES.some(s=>s.value===e&&!s.id));
   const copyText = async (t) => {
     try { await navigator.clipboard.writeText(t); }
     catch {
@@ -950,8 +954,10 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
   // Ouvre l'appli Claude Desktop sur une nouvelle conversation, demande pré-remplie (lien claude://, limite ~14 000 caractères).
   const tooLong = text.length > 13500;
   const execute = async () => {
-    let q = text;
-    if (tooLong) { await copyText(text); q = "Les instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
+    // L'opération doit être enregistrée (identifiant) pour que Budgy puisse la passer en « programmé » au retour de Claude.
+    const id = onEnsureSaved();
+    let q = buildBackofficePrompt({ ...form, id }, lines, { testFirst });
+    if (tooLong) { await copyText(q); q = "Les instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
     window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
     setCopied(true);
   };
@@ -1000,16 +1006,13 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
 
         {opErrs.map((e,k)=><div key={k} style={{ color:"#f59e0b", fontSize:13, marginBottom:8, background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.2)", borderRadius:8, padding:"8px 12px" }}>{e}</div>)}
         {canCopy&&nbErr>0&&<div style={{ color:"#fca5a5", fontSize:13, marginBottom:10 }}>{nbErr} produit{nbErr>1?"s":""} en erreur ne {nbErr>1?"seront pas programmés":"sera pas programmé"}.</div>}
+        {noBoSite.length>0&&<div style={{ color:"#f59e0b", fontSize:13, marginBottom:10 }}>{noBoSite.join(", ")} : pas de case dans le formulaire du back-office, non programmé.</div>}
 
         <div style={{ display:"grid", gap:6, marginBottom:16 }}>
           <label style={{ display:"flex", gap:9, alignItems:"center", color:"#d1d5db", fontSize:13, cursor:"pointer" }}><input type="checkbox" checked={testFirst} onChange={e=>setTestFirst(e.target.checked)} style={{ accentColor:"#3b82f6" }} /><span><b>Tester sur le premier produit</b> : Claude programme une promo, montre le résultat et attend votre feu vert.</span></label>
-          <label style={{ display:"flex", gap:9, alignItems:"center", color:"#d1d5db", fontSize:13, cursor:"pointer" }}><input type="checkbox" checked={confirmEach} onChange={e=>setConfirmEach(e.target.checked)} style={{ accentColor:"#3b82f6" }} /><span><b>Confirmer chaque produit</b> avant de cliquer sur Valider.</span></label>
         </div>
 
         <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
-          <button onClick={canCopy?execute:undefined} disabled={!canCopy} style={{ ...btnP, background:"rgba(59,130,246,0.2)", border:"1px solid #3b82f6", color:"#93c5fd", opacity:canCopy?1:0.4, cursor:canCopy?"pointer":"not-allowed" }}>
-            ▶️ Exécuter ({ok.length} promo{ok.length>1?"s":""})
-          </button>
           {canCopy&&<button onClick={()=>setShowText(s=>!s)} style={{ ...btnG, fontSize:13 }}>{showText?"Masquer le texte":"Voir le texte"}</button>}
           {canCopy&&<button onClick={()=>copyText(text)} style={{ background:"none", border:"none", color:"#64748b", fontSize:12, cursor:"pointer", textDecoration:"underline" }}>Copier le texte</button>}
         </div>
@@ -1017,17 +1020,19 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
           {tooLong
             ? "Claude s'ouvre avec une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez."
             : "Claude s'ouvre avec la demande déjà remplie : vérifiez que Claude in Chrome est actif, puis appuyez sur Entrée."}
-          {" "}Quand Claude a terminé, cliquez sur « Marquer comme programmé ».
+          {" "}Si au moins une promo est créée, l'opération passe automatiquement en « programmé » dans Budgy.
         </div>}
         {showText&&<pre style={{ background:"#111", border:"1px solid rgba(255,255,255,0.1)", borderRadius:8, padding:12, fontSize:11.5, maxHeight:260, overflow:"auto", whiteSpace:"pre-wrap", color:"#cbd5e1", marginTop:10 }}>{text}</pre>}
 
         <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:12, marginTop:22, paddingTop:16, borderTop:"1px solid rgba(255,255,255,0.08)", flexWrap:"wrap" }}>
-          <div style={{ fontSize:13, color:form.backofficeDate?"#22c55e":"#64748b" }}>
-            {form.backofficeDate?`Programmé dans le backoffice — fait le ${displayDate(form.backofficeDate)}`:"Pas encore programmé dans le backoffice"}
+          <div style={{ fontSize:13, color:form.backofficeDate?"#ef4444":"#64748b", fontWeight:form.backofficeDate?700:400 }}>
+            {form.backofficeDate?`Programmé dans le backoffice le ${displayDate(form.backofficeDate)}`:"Pas encore programmé dans le backoffice"}
           </div>
           <div style={{ display:"flex", gap:10 }}>
             <button onClick={onClose} style={btnG}>Fermer</button>
-            <button onClick={onMarkDone} style={{ ...btnP, background:"#22c55e", border:"none" }}>✅ Marquer comme programmé</button>
+            <button onClick={canCopy?execute:undefined} disabled={!canCopy} style={{ ...btnP, background:"rgba(59,130,246,0.2)", border:"1px solid #3b82f6", color:"#93c5fd", opacity:canCopy?1:0.4, cursor:canCopy?"pointer":"not-allowed" }}>
+              ▶️ Exécuter ({ok.length} promo{ok.length>1?"s":""})
+            </button>
           </div>
         </div>
       </div>
@@ -1099,12 +1104,25 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
   };
   const removeProd=i=>set("products",form.products.filter((_,j)=>j!==i));
   const addRow=()=>set("products",[...form.products,{ sku:"", refLdlc:"", designation:"", prixPromo:"", budget:"", qty:"" }]);
-  const markBackofficeDone=()=>{
-    const saved={...form, id:form.id||genId(), totalDu:totalHT||null, backofficeDate:today()};
+  // Enregistre l'opération avant l'envoi à Claude (il faut un identifiant pour le retour du statut « programmé »)
+  const ensureSavedForBackoffice=()=>{
+    const saved={...form, id:form.id||genId(), totalDu:totalHT||null};
     setForm(saved);
     initialForm.current=JSON.stringify(saved);
     onPersist(saved);
+    return saved.id;
   };
+  // Retour de Claude : l'opération a été programmée (événement envoyé par App)
+  useEffect(()=>{
+    const h=e=>{
+      const { opId, date } = e.detail||{};
+      if (!opId||opId!==form.id) return;
+      setForm(f=>({...f, backofficeDate:date}));
+      try { initialForm.current=JSON.stringify({...JSON.parse(initialForm.current), backofficeDate:date}); } catch {}
+    };
+    window.addEventListener("budgy-bo-done", h);
+    return ()=>window.removeEventListener("budgy-bo-done", h);
+  },[form.id]);
 
   const handlePasteApply=(rows,currency)=>{
     // Compute everything synchronously outside setForm
@@ -1156,10 +1174,10 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
     { key:"sku",         label:"Ref partenaire", w:150 },
     { key:"refLdlc",     label:"Ref LDLC",       w:150 },
     { key:"designation", label:"Désignation",     w:null },
-    { key:"prixPromo",   label:"Prix promo TTC",  w:95, type:"number" },
     { key:"budget",      label:"Budget HT",       w:80, type:"number" },
     { key:"_ttc",        label:"Budget TTC",      w:80, readOnly:true },
     ...(isNonEur?[{ key:"_hteur",  label:"Budget HT (€)",  w:90, readOnly:true },{ key:"_ttceur", label:"Budget TTC (€)", w:90, readOnly:true }]:[]),
+    { key:"prixPromo",   label:"Prix promo TTC",  w:95, type:"number" },
     { key:"qty",         label:"Ventes",          w:80, type:"number" },
     { key:"_totalht",    label:"Total HT",        w:80, readOnly:true },
   ];
@@ -1460,7 +1478,7 @@ Voulez-vous quand même ajouter les ventes correspondantes ?`}
               />}
             </div>
             <div style={{ display:"flex", gap:12, alignItems:"center", flexWrap:"wrap", justifyContent:"flex-end" }}>
-              {form.backofficeDate&&<span style={{ color:"#22c55e", fontSize:13 }}>Programmé dans le backoffice — fait le {displayDate(form.backofficeDate)}</span>}
+              {form.backofficeDate&&<span style={{ color:"#ef4444", fontSize:13, fontWeight:700 }}>Programmé dans le backoffice le {displayDate(form.backofficeDate)}</span>}
               <button onClick={onClose} style={btnG}>❌ Annuler</button>
               <button onClick={()=>valid&&setShowBackoffice(true)} title={valid?"":"Complétez l'opération pour la programmer"}
                 style={{ ...btnG, background:"rgba(59,130,246,0.15)", border:"1px solid #3b82f6", color:"#93c5fd", fontWeight:600, opacity:valid?1:0.4, cursor:valid?"pointer":"not-allowed" }}>
@@ -1471,7 +1489,7 @@ Voulez-vous quand même ajouter les ventes correspondantes ?`}
                 ✔️ Sauvegarder les données
               </button>
             </div>
-            {showBackoffice&&<BackofficeModal form={form} setField={set} onMarkDone={markBackofficeDone} onClose={()=>setShowBackoffice(false)} />}
+            {showBackoffice&&<BackofficeModal form={form} setField={set} onEnsureSaved={ensureSavedForBackoffice} onClose={()=>setShowBackoffice(false)} />}
           </div>
         </div>
       </div>
@@ -1642,7 +1660,48 @@ function App() {
   const isAdmin = currentUser?.role==="admin";
   const canEdit = (op) => isAdmin || op.createdBy===currentUser?.id;
 
-  const persist=next=>{ setOps(next); db.set("promo_ops_v1",next); };
+  const persist=next=>{ opsRef.current=next; setOps(next); db.set("promo_ops_v1",next); };
+
+  // ─── Retour de Claude après programmation back-office ───
+  // Claude ouvre budgy…#programme-<id>. Si un autre onglet Budgy est ouvert, c'est lui qui enregistre (son état fait foi) ;
+  // sinon cet onglet enregistre lui-même après avoir chargé les opérations.
+  const opsRef = useRef(ops);
+  useEffect(()=>{ opsRef.current=ops; },[ops]);
+  const [boBanner, setBoBanner] = useState(null);
+  const applyBoDone=opId=>{
+    const date=today();
+    const op=opsRef.current.find(o=>o.id===opId);
+    if (!op) return null;
+    persist(opsRef.current.map(o=>o.id===opId?{...o, backofficeDate:date}:o));
+    window.dispatchEvent(new CustomEvent("budgy-bo-done", { detail:{ opId, date } }));
+    return op;
+  };
+  const boHash = useRef((window.location.hash.match(/^#programme-(.+)$/)||[])[1]||null);
+  const boReturnTab = useRef(!!boHash.current);
+  useEffect(()=>{
+    let ch; try { ch=new BroadcastChannel("budgy"); } catch { return; }
+    ch.onmessage=e=>{
+      const m=e.data||{};
+      if (m.type==="bo_done" && !boReturnTab.current) { const op=applyBoDone(m.opId); if (op) ch.postMessage({ type:"bo_ack", opId:m.opId }); }
+    };
+    return ()=>ch.close();
+  },[]);
+  useEffect(()=>{
+    const opId=boHash.current;
+    if (!opId||loading) return;
+    boHash.current=null;
+    history.replaceState(null,"",window.location.pathname+window.location.search);
+    const opName=o=>[o?.marque, o?.idPartner||o?.idLdlc].filter(Boolean).join(" ")||opId;
+    let acked=false, ch=null;
+    try { ch=new BroadcastChannel("budgy"); ch.onmessage=e=>{ if (e.data?.type==="bo_ack"&&e.data.opId===opId) acked=true; }; ch.postMessage({ type:"bo_done", opId }); } catch {}
+    setTimeout(()=>{
+      if (ch) ch.close();
+      const op=opsRef.current.find(o=>o.id===opId);
+      if (!op) { setBoBanner({ ok:false, text:`Opération ${opId} introuvable dans Budgy : statut « programmé » non enregistré.` }); return; }
+      if (!acked) applyBoDone(opId);
+      setBoBanner({ ok:true, text:`Opération ${opName(op)} passée en « programmé » (${displayDate(today())}).${acked?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
+    }, 1200);
+  },[loading]);
   const toggleRapport=(opId,val)=>{
     const d=val?new Date().toISOString().slice(0,10):null;
     const next=ops.map(o=>o.id===opId?{...o,rapportDate:d}:o);
@@ -1654,7 +1713,7 @@ function App() {
     persist(idx>=0?ops.map((o,i)=>i===idx?toSave:o):[...ops,toSave]);
     setEditOp(undefined);
   };
-  // Enregistre sans fermer la fenêtre d'édition (ex. "Marquer comme programmé")
+  // Enregistre sans fermer la fenêtre d'édition (ex. avant l'envoi à Claude)
   const persistOp=op=>{
     const toSave={...op, id:op.id||genId(), createdBy:op.createdBy||currentUser?.id, acheteur:op.acheteur||currentUser?.name||""};
     const idx=ops.findIndex(o=>o.id===toSave.id);
@@ -1871,6 +1930,10 @@ function App() {
 
   return (
     <>
+    {boBanner&&<div style={{ position:"fixed", top:12, left:"50%", transform:"translateX(-50%)", zIndex:3000, background:boBanner.ok?"#bbf7d0":"#fecaca", color:boBanner.ok?"#052e16":"#450a0a", border:`2px solid ${boBanner.ok?"#16a34a":"#dc2626"}`, borderRadius:10, padding:"12px 18px", fontSize:14, fontWeight:700, display:"flex", gap:14, alignItems:"center", boxShadow:"0 6px 24px rgba(0,0,0,0.35)", maxWidth:"90vw" }}>
+      <span id="budgy-bo-banner">{boBanner.ok?"✅ ":"⚠️ "}{boBanner.text}</span>
+      <button onClick={()=>setBoBanner(null)} style={{ background:"none", border:"none", color:"inherit", fontSize:18, cursor:"pointer" }}>✕</button>
+    </div>}
     <style>{darkMode ? `` : `
       body { background: #f0f4f8 !important; }
 
