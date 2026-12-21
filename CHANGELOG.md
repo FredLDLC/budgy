@@ -2,6 +2,11 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.15.1
+- Compte-rendu du script back-office : noms des enseignes (LDLC.com, LDLC.pro, Rue du Commerce, TopAchat) au lieu des identifiants, et mention du prix barré pour chaque promo créée
+- Édition d'opération : corbeille rouge en bas à droite pour supprimer l'opération, avec confirmation (bouton de confirmation rouge). Visible pour l'auteur de l'opération et les admins
+- Bouton « 🏷️ Activer/désactiver les prix barrés » (nouvel emoji)
+
 ## v1.15.0
 - Édition d'opération : boutons « Annuler » et « Sauvegarder les données » supprimés. Sauvegarde automatique 1,5 s après chaque modification (dès que l'opération est complète), et à la fermeture : croix, clic en dehors, Échap, fermeture de l'onglet ou du navigateur. Si l'opération est incomplète, Budgy propose de continuer la saisie ou de quitter sans enregistrer
 - Colonne « Prix barré » par produit (case cochée par défaut), à droite du prix promo TTC, et bouton « ☑️ Activer/désactiver les prix barrés » aligné à droite sous le tableau. Le script back-office applique le prix barré produit par produit
