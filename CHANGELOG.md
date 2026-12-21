@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.15.2
+- Programmer dans le backoffice : Budgy vérifie que l'extension Claude in Chrome est installée. Si oui, Claude s'ouvre directement avec la demande, sans message intermédiaire. Sinon : « L'extension Claude in Chrome n'est pas installée » (avec « Continuer quand même », au cas où une mise à jour de l'extension fausserait la détection)
+- Programmation visible en direct dans l'onglet gestionweb : tableau des produits avec le statut de chaque ligne (contrôle, création, créée, erreur), liste des promos du produit affichée après chaque création, résumé final pendant 5 s avant le retour automatique dans Budgy. Claude laisse l'onglet au premier plan
+
 ## v1.15.1
 - Compte-rendu du script back-office : noms des enseignes (LDLC.com, LDLC.pro, Rue du Commerce, TopAchat) au lieu des identifiants, et mention du prix barré pour chaque promo créée
 - Édition d'opération : corbeille rouge en bas à droite pour supprimer l'opération, avec confirmation (bouton de confirmation rouge). Visible pour l'auteur de l'opération et les admins
