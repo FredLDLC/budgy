@@ -2,6 +2,11 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.14.2
+- Programmation back-office : la vérification après création repère la nouvelle promo en comparant la liste avec celle relevée avant (date de création comprise), au lieu d'exiger une correspondance parfaite. Relecture jusqu'à 8 fois, à 2 s d'intervalle
+- Si la promo créée diffère de la demande (dates, prix, enseignes), elle compte comme créée avec le statut « créée (écart) » et le détail ; le traitement s'arrête là et l'opération passe quand même en « programmé »
+- Claude doit recopier les commentaires du script mot pour mot dans son compte-rendu
+
 ## v1.14.1
 - Programmation back-office : vérification après création plus fiable. Le script ne compte plus les lignes de la liste ; il cherche la promo exacte (dates, prix, enseignes) et relit la liste jusqu'à 6 fois, à 1,5 s d'intervalle. En cas d'échec, le compte-rendu indique ce qui a été lu en tête de liste
 
