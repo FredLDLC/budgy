@@ -2,6 +2,13 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.14.4
+- Programmation back-office plus rapide : Claude n'a plus que 2 actions (ouvrir un onglet, exécuter le script)
+- Point de départ : une page gestionweb quasi vide (produit_promo.asp?panorama=1, ~65 ms) au lieu de la fiche produit complète
+- Le script ouvre lui-même Budgy dans l'onglet à la fin ; Claude n'attend plus Budgy et ne vérifie plus le bandeau
+- Étape de test : Claude montre la ligne créée au lieu d'une capture ; compte-rendu final raccourci
+- La version du script est renvoyée dans le champ « script » (le champ « version » était masqué par l'outil de Claude)
+
 ## v1.14.3
 - Exécuter vérifie d'abord que l'onglet Budgy est à jour : si une version plus récente est en ligne, un message demande de recharger la page (évite de lancer un ancien script)
 - Le script renvoie sa version, que Claude indique dans son compte-rendu
