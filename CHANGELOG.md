@@ -2,6 +2,11 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.13.0
+- Fenêtre "Programmer dans le backoffice" : les enseignes et la période ne sont plus répétées (déjà saisies dans l'opération)
+- Le bouton "Copier les instructions pour Claude" devient "▶️ Exécuter" : il ouvre l'application Claude Desktop sur une nouvelle conversation avec la demande déjà remplie (lien claude://). Au-delà d'environ 13 500 caractères, les instructions passent par le presse-papiers
+- Lien "Copier le texte" conservé en secours ; lignes de la demande plus compactes
+
 ## v1.12.0
 - Édition d'opération : le bouton "Créer l'opération" / "Enregistrer" devient "✔️ Sauvegarder les données"
 - Nouveau bouton "🚀 Programmer dans le backoffice" : ouvre une fenêtre qui récapitule enseignes, période et case "Prix barré", contrôle chaque produit (Ref LDLC au format AR + 12 chiffres, prix promo TTC) et copie les instructions à coller dans Claude (extension Claude in Chrome) pour créer les promos dans Gestion prix du back-office

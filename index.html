@@ -901,7 +901,7 @@ function buildBackofficePrompt(form, lines, { testFirst, confirmEach }) {
   const ens = BO_SITES.filter(s=>(form.enseignes||[]).includes(s.value));
   const ids = Object.fromEntries(BO_SITES.filter(s=>s.id).map(s=>[s.id,(form.enseignes||[]).includes(s.value)]));
   const name = [form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ");
-  const data = ok.map(l=>({ ref:l.ref, designation:l.designation, prixpromottc:l.prix.toFixed(2), financementparpieceht:l.finEur?l.finEur.toFixed(2):"", startdate:form.dateStart+"T00:00", enddate:form.dateEnd+"T23:59" }));
+  const data = ok.map(l=>({ ref:l.ref, designation:l.designation.slice(0,40), prixpromottc:l.prix.toFixed(2), financementparpieceht:l.finEur?l.finEur.toFixed(2):"", startdate:form.dateStart+"T00:00", enddate:form.dateEnd+"T23:59" }));
   const steps = [
     `Programme dans le back-office LDLC, avec Claude in Chrome, les ${ok.length} promotion(s) de l'opération Budgy « ${name} » (préparé le ${displayDate(today())}).`,
     "",
@@ -922,7 +922,7 @@ function buildBackofficePrompt(form, lines, { testFirst, confirmEach }) {
   ];
   if (testFirst) steps.push("", "Commence par la première ligne seulement : montre-moi une capture de la promo créée et attends mon feu vert avant de traiter les suivantes.");
   if (confirmEach) steps.push("", "Pour chaque ligne, montre-moi le formulaire rempli et attends ma confirmation avant de cliquer sur Valider.");
-  steps.push("", "À la fin, donne un compte-rendu sous forme de tableau : réf, statut (créée / erreur / chevauchement signalé), commentaire. Si tout est créé, rappelle-moi de cliquer sur « Marquer comme programmé » dans Budgy.", "", "Lignes :", JSON.stringify(data, null, 1));
+  steps.push("", "À la fin, donne un compte-rendu sous forme de tableau : réf, statut (créée / erreur / chevauchement signalé), commentaire. Si tout est créé, rappelle-moi de cliquer sur « Marquer comme programmé » dans Budgy.", "", "Lignes (une par promo) :", data.map(d=>JSON.stringify(d)).join("\n"));
   return steps.join("\n");
 }
 
@@ -940,12 +940,19 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
   if (!ok.length) opErrs.push("Aucun produit prêt : il faut une Ref LDLC (code AR) et un prix promo TTC.");
   const canCopy = !opErrs.length;
   const text = canCopy ? buildBackofficePrompt(form, lines, { testFirst, confirmEach }) : "";
-  const copy = async () => {
-    try { await navigator.clipboard.writeText(text); }
+  const copyText = async (t) => {
+    try { await navigator.clipboard.writeText(t); }
     catch {
-      const ta=document.createElement("textarea"); ta.value=text; ta.style.position="fixed"; ta.style.opacity="0";
+      const ta=document.createElement("textarea"); ta.value=t; ta.style.position="fixed"; ta.style.opacity="0";
       document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch {} document.body.removeChild(ta);
     }
+  };
+  // Ouvre l'appli Claude Desktop sur une nouvelle conversation, demande pré-remplie (lien claude://, limite ~14 000 caractères).
+  const tooLong = text.length > 13500;
+  const execute = async () => {
+    let q = text;
+    if (tooLong) { await copyText(text); q = "Les instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
+    window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
     setCopied(true);
   };
   const th = { textAlign:"left", color:"#64748b", padding:"6px 9px", fontWeight:700, fontSize:11, whiteSpace:"nowrap" };
@@ -959,15 +966,7 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
           <button onClick={onClose} style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
         </div>
 
-        <div style={{ display:"grid", gridTemplateColumns:"1fr 1fr 1fr", gap:12, marginBottom:14 }}>
-          <div>
-            <label style={lbl}>Enseignes</label>
-            <div style={{ color:"#f1f5f9", fontSize:13 }}>{ens.length?ens.map(s=>s.label||s.value).join(", "):"—"}</div>
-          </div>
-          <div>
-            <label style={lbl}>Période</label>
-            <div style={{ color:"#f1f5f9", fontSize:13 }}>{form.dateStart&&form.dateEnd?<>{displayDate(form.dateStart)} <span style={{color:"#64748b"}}>00:00</span> → {displayDate(form.dateEnd)} <span style={{color:"#64748b"}}>23:59</span></>:"—"}</div>
-          </div>
+        <div style={{ marginBottom:14 }}>
           <div>
             <label style={lbl}>Prix barré</label>
             <label style={{ display:"flex", alignItems:"center", gap:8, color:"#f1f5f9", fontSize:13, cursor:"pointer" }}>
@@ -1008,13 +1007,17 @@ function BackofficeModal({ form, setField, onMarkDone, onClose }) {
         </div>
 
         <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
-          <button onClick={canCopy?copy:undefined} disabled={!canCopy} style={{ ...btnP, background:"rgba(59,130,246,0.2)", border:"1px solid #3b82f6", color:"#93c5fd", opacity:canCopy?1:0.4, cursor:canCopy?"pointer":"not-allowed" }}>
-            {copied?"✓ Instructions copiées":`📋 Copier les instructions pour Claude (${ok.length} promo${ok.length>1?"s":""})`}
+          <button onClick={canCopy?execute:undefined} disabled={!canCopy} style={{ ...btnP, background:"rgba(59,130,246,0.2)", border:"1px solid #3b82f6", color:"#93c5fd", opacity:canCopy?1:0.4, cursor:canCopy?"pointer":"not-allowed" }}>
+            ▶️ Exécuter ({ok.length} promo{ok.length>1?"s":""})
           </button>
           {canCopy&&<button onClick={()=>setShowText(s=>!s)} style={{ ...btnG, fontSize:13 }}>{showText?"Masquer le texte":"Voir le texte"}</button>}
+          {canCopy&&<button onClick={()=>copyText(text)} style={{ background:"none", border:"none", color:"#64748b", fontSize:12, cursor:"pointer", textDecoration:"underline" }}>Copier le texte</button>}
         </div>
         {copied&&<div style={{ color:"#93c5fd", fontSize:13, marginTop:10, background:"rgba(59,130,246,0.08)", border:"1px solid rgba(59,130,246,0.3)", borderRadius:8, padding:"10px 14px" }}>
-          Collez les instructions dans Claude (extension Claude in Chrome connectée, session interne LDLC ouverte). Claude programme les promos dans Gestion prix. Quand il a terminé, cliquez sur « Marquer comme programmé ».
+          {tooLong
+            ? "Claude s'ouvre avec une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez."
+            : "Claude s'ouvre avec la demande déjà remplie : vérifiez que Claude in Chrome est actif, puis appuyez sur Entrée."}
+          {" "}Quand Claude a terminé, cliquez sur « Marquer comme programmé ».
         </div>}
         {showText&&<pre style={{ background:"#111", border:"1px solid rgba(255,255,255,0.1)", borderRadius:8, padding:12, fontSize:11.5, maxHeight:260, overflow:"auto", whiteSpace:"pre-wrap", color:"#cbd5e1", marginTop:10 }}>{text}</pre>}
 
