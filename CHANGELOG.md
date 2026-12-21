@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.16.0
+- Nouveau bouton « 🔎 Chercher les AR » (entre « Importer des données » et « Copier les refs LDLC ») : Claude cherche sur LDLC.com chaque Ref partenaire des produits sans Ref LDLC et relève l'AR seulement si le résultat est unique (les versions « Occasion » / reconditionnées du même produit ne comptent pas ; un résultat unique issu d'une recherche approchante doit avoir la même réf constructeur ou le même EAN). Sinon, rien n'est renseigné. Suivi en direct dans l'onglet LDLC.com, puis retour automatique dans Budgy qui remplit les Ref LDLC (sans écraser celles déjà saisies)
+- Corbeille de suppression de l'opération déplacée en haut, à gauche de la croix, dans un rouge plus doux sans contour (comme la suppression des lignes produits)
+
 ## v1.15.3
 - Popup « L'extension Claude in Chrome n'est pas installée » : un seul bouton OK
 - Détection de l'extension plus durable : une fois l'extension vue dans un navigateur, Budgy le mémorise, pour qu'une mise à jour de l'extension (qui renomme ses fichiers) ne déclenche pas le message à tort

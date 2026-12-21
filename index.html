@@ -867,7 +867,7 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.15.3";
+const BUDGY_VERSION = "1.16.0";
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -945,6 +945,30 @@ function buildBackofficePrompt(form, lines, { testFirst }) {
     script,
   ];
   return steps.join("\n");
+}
+
+// Script exécuté par Claude in Chrome dans un onglet LDLC.com : cherche chaque ref partenaire dans le moteur de recherche
+// et relève la réf LDLC (AR…) seulement si le résultat est unique (les versions « Occasion » ne comptent pas).
+const AR_SCRIPT = "await (async()=>{\nconst C=__CFG__;\nconst out={script:'Budgy '+C.version,statut:'',lignes:[],budgyUrl:''};\nconst norm=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');\nconst pick=(ld,k)=>(ld.match(new RegExp('\"'+k+'\"\\\\s*:\\\\s*\"([^\"]+)\"'))||[])[1];\nconst parse=h=>new DOMParser().parseFromString(h,'text/html');\nconst infoFiche=(h,d)=>{const ld=[...d.querySelectorAll('script[type=\"application/ld+json\"]')].map(s=>s.textContent).join(' ');const sku=pick(ld,'sku')||'';return{ar:/^AR\\d{12}$/.test(sku)?sku:((h.match(/RefCephee<\\/dt>\\s*<dd>\\s*<a[^>]*>(AR\\d{12})/)||[])[1]||''),mpn:pick(ld,'mpn')||'',gtin:pick(ld,'gtin13')||pick(ld,'gtin')||'',nom:d.title.replace(/\\s*-\\s*LDLC.*$/,'')};};\n// Panneau de suivi en direct dans l'onglet LDLC.com\nconst el=(t,css,txt)=>{const e=document.createElement(t);if(css)e.style.cssText=css;if(txt!=null)e.textContent=txt;return e;};\ndocument.getElementById('budgy-live')?.remove();\nconst P=el('div','position:fixed;inset:0;z-index:2147483000;background:#f1f5f9;font:14px Segoe UI,Arial,sans-serif;color:#0f172a;display:flex;flex-direction:column;gap:10px;padding:16px;box-sizing:border-box');P.id='budgy-live';\nP.appendChild(el('div','font-size:18px;font-weight:700','🔎 Budgy – Recherche des AR – '+(C.titre||'')));\nconst M=el('div','font-weight:600;color:#2563eb','Recherche sur LDLC.com…');P.appendChild(M);\nconst T=el('table','border-collapse:collapse;background:#fff;width:100%;border:1px solid #cbd5e1');\nconst td='padding:5px 10px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top';\nconst hr=el('tr','background:#e2e8f0');['Ref partenaire','Ref LDLC','Statut','Détail'].forEach(x=>hr.appendChild(el('th',td,x)));T.appendChild(hr);\nconst L=C.lignes.map(sku=>{const tr=el('tr');tr.appendChild(el('td',td+';white-space:nowrap;font-family:Consolas,monospace',sku));const ar=el('td',td+';white-space:nowrap;font-family:Consolas,monospace',''),st=el('td',td+';white-space:nowrap','⏳ en attente'),de=el('td',td+';color:#475569','');tr.appendChild(ar);tr.appendChild(st);tr.appendChild(de);T.appendChild(tr);return{sku,tr,ar,st,de};});\nP.appendChild(el('div','max-height:40vh;overflow:auto;flex:none')).appendChild(T);\nconst FT=el('div','font-weight:600;color:#475569','');P.appendChild(FT);\nconst F=el('iframe','flex:1;min-height:200px;width:100%;border:1px solid #cbd5e1;border-radius:6px;background:#fff');P.appendChild(F);\ndocument.body.appendChild(P);\nconst row=(r,st,ar,de,bg)=>{r.st.textContent=st;r.ar.textContent=ar||'';r.de.textContent=de||'';r.tr.style.background=bg||'';r.tr.scrollIntoView({block:'nearest'});};\nconst found={};\nfor(const [i,r] of L.entries()){\n  M.textContent='Recherche sur LDLC.com : '+(i+1)+' / '+L.length+'…';\n  row(r,'🔎 recherche…');\n  let ar='',why='',nom='',url='';\n  try{\n    const res=await fetch('/recherche/'+encodeURIComponent(r.sku)+'/',{credentials:'same-origin'});\n    const h=await res.text(),d=parse(h);\n    if(/\\/fiche\\//.test(res.url)){\n      // La recherche renvoie directement sur la fiche produit : résultat unique\n      const f=infoFiche(h,d);ar=f.ar;nom=f.nom;url=res.url;if(!ar)why='fiche produit trouvée mais réf LDLC illisible';\n    }else{\n      // Liste de résultats : les versions « Occasion » / reconditionnées du même produit ne comptent pas\n      const items=[...d.querySelectorAll('li.pdt-item')].filter(li=>!/occasion|reconditionn/i.test(li.textContent));\n      if(!items.length)why='aucun résultat';\n      else if(items.length>1)why=items.length+' résultats : '+items.slice(0,3).map(li=>(li.querySelector('h3, .title-3')||li).textContent.trim().slice(0,50)).join(' / ')+(items.length>3?' …':'');\n      else{\n        const a=items[0].querySelector('a[href*=\"/fiche/\"]');url=a?new URL(a.getAttribute('href'),location.origin).href:'';\n        const idAr=(items[0].id.match(/AR\\d{12}/)||[])[0]||'';\n        if(!url)why='résultat unique mais lien vers la fiche introuvable';\n        else{\n          const h2=await (await fetch(url,{credentials:'same-origin'})).text(),f=infoFiche(h2,parse(h2));nom=f.nom;\n          const a1=norm(f.mpn),b1=norm(r.sku);\n          // Recherche approchante : on vérifie que la fiche correspond bien à la ref partenaire (réf constructeur ou EAN)\n          if(a1===b1||f.gtin===r.sku.trim()||(b1.length>=5&&a1.length>=5&&(a1.includes(b1)||b1.includes(a1))))ar=f.ar||idAr;\n          else why='résultat unique mais réf constructeur différente ('+(f.mpn||'non lue')+')';\n          if(!ar&&!why)why='réf LDLC illisible sur la fiche';\n        }\n      }\n    }\n  }catch(e){why='erreur : '+e.message;}\n  if(ar){found[r.sku]=ar;row(r,'✅ trouvée',ar,nom,'#dcfce7');out.lignes.push({ref_partenaire:r.sku,ref_ldlc:ar,commentaire:nom});if(url){FT.textContent='Fiche trouvée pour '+r.sku+' :';F.src=url;}}\n  else{row(r,'— non renseignée','',why,'#fef3c7');out.lignes.push({ref_partenaire:r.sku,ref_ldlc:'',commentaire:why});}\n}\nconst n=Object.keys(found).length;\nout.statut='termine';\nout.budgyUrl=n?C.budgy+'#ar-'+encodeURIComponent(C.opId)+'='+encodeURIComponent(JSON.stringify(found)):'';\nM.textContent='Terminé : '+n+' / '+L.length+' réf LDLC trouvée(s)'+(n?'. Retour dans Budgy dans 5 secondes…':'.');M.style.color=n?'#16a34a':'#dc2626';\nif(out.budgyUrl){out.budgy='ouverture automatique de Budgy dans cet onglet (après 5 s)';setTimeout(()=>{location.href=out.budgyUrl;},5000);}\nreturn out;\n})()";
+
+function buildArPrompt(form, skus) {
+  const name = [form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ");
+  const titre = `Opération ${name}`;
+  const cfg = { version: BUDGY_VERSION, opId: form.id, titre, budgy: window.location.origin + window.location.pathname, lignes: skus };
+  return [
+    `${titre} – recherche des AR`,
+    `Donne à cette conversation le titre « ${titre} – recherche des AR ».`,
+    "",
+    `Cherche sur LDLC.com, avec Claude in Chrome, la référence LDLC (AR…) de ${skus.length} produit(s) de l'opération Budgy « ${name} », à partir de leur ref partenaire.`,
+    "Le script ci-dessous fait tout (recherche, contrôle, retour dans Budgy). Fais uniquement les actions décrites, le plus vite possible : ne lis pas la page, pas de capture, aucune vérification en plus.",
+    "",
+    "1. Ouvre un nouvel onglet sur https://www.ldlc.com/ et laisse-le affiché au premier plan : je suis la recherche en direct dedans.",
+    "2. Dès que la page est chargée, exécute le script tel quel avec l'outil JavaScript, en un seul appel, dans cet onglet. Si au moins une réf est trouvée, le script ouvre lui-même Budgy pour renseigner les réf LDLC : n'attends pas Budgy et ne le vérifie pas.",
+    "3. Réponse finale courte : un tableau ref partenaire / ref LDLC / commentaire (champ « lignes », recopié mot pour mot), puis le champ « script ». Rien d'autre.",
+    "",
+    "Script :",
+    AR_SCRIPT.replace("__CFG__", JSON.stringify(cfg)),
+  ].join("\n");
 }
 
 // ─── Edition Modal ────────────────────────────────────────────────────────────
@@ -1037,6 +1061,18 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     window.addEventListener("budgy-bo-done", h);
     return ()=>window.removeEventListener("budgy-bo-done", h);
   },[form.id]);
+  // Retour de Claude : réf LDLC trouvées sur LDLC.com (événement envoyé par App)
+  useEffect(()=>{
+    const h=e=>{
+      const { opId, map } = e.detail||{};
+      if (!opId||opId!==form.id||!map) return;
+      const fill=prods=>(prods||[]).map(p=>!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]?{...p, refLdlc:map[p.sku.trim()]}:p);
+      setForm(f=>({...f, products:fill(f.products)}));
+      try { const i=JSON.parse(initialForm.current); initialForm.current=JSON.stringify({...i, products:fill(i.products)}); } catch {}
+    };
+    window.addEventListener("budgy-ar-done", h);
+    return ()=>window.removeEventListener("budgy-ar-done", h);
+  },[form.id]);
 
   const handlePasteApply=(rows,currency)=>{
     // Compute everything synchronously outside setForm
@@ -1116,6 +1152,31 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
       document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch {} document.body.removeChild(ta);
     }
   };
+  // Un onglet ouvert avant une mise à jour générerait l'ancien script : on vérifie la version en ligne.
+  const versionAJour = async (bouton) => {
+    try {
+      const html = await (await fetch(window.location.pathname + "?v=" + Date.now(), { cache:"no-store" })).text();
+      const live = (html.match(/const BUDGY_VERSION = "([\d.]+)"/)||[])[1];
+      if (live && live !== BUDGY_VERSION) { setAlertMsg(`Une nouvelle version de Budgy est en ligne (v${live}, cet onglet est en v${BUDGY_VERSION}). Rechargez la page (Ctrl+F5) puis cliquez à nouveau sur « ${bouton} ».`); return false; }
+    } catch {}
+    return true;
+  };
+  const ouvrirClaude = async (q) => {
+    const tooLong = q.length > 13500;
+    if (tooLong) { await copyText(q); q = q.split("\n")[0] + "\nLes instructions Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
+    window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
+    if (tooLong) setAlertMsg("Claude s'ouvre sur une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez.");
+  };
+  // 🔎 Chercher les AR : Claude cherche sur LDLC.com la réf LDLC des produits qui ont une ref partenaire et pas encore de réf LDLC.
+  const chercherAR = async () => {
+    const skus = [...new Set(form.products.filter(p=>(p.sku||"").trim()&&!(p.refLdlc||"").trim()).map(p=>p.sku.trim()))];
+    if (!skus.length) return setAlertMsg("Aucun produit à chercher : il faut une Ref partenaire et une Ref LDLC vide.");
+    if (!valid) return setAlertMsg("Complétez d'abord l'opération (ID, marque, dates, enseigne) : elle doit être enregistrée pour recevoir les réf LDLC.");
+    if (!(await versionAJour("Chercher les AR"))) return;
+    if (!(await claudeInChromeInstalle())) return setNoExt(true);
+    const id = ensureSavedForBackoffice();
+    await ouvrirClaude(buildArPrompt({ ...form, id }, skus));
+  };
   const programmer = async (force) => {
     if (!valid) return;
     const lines = checkBackofficeLines(form);
@@ -1130,21 +1191,12 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     ];
     if (!force && pbs.length) return setBoConfirm(pbs);
     setBoConfirm(null);
-    // Un onglet ouvert avant une mise à jour générerait l'ancien script : on vérifie la version en ligne.
-    try {
-      const html = await (await fetch(window.location.pathname + "?v=" + Date.now(), { cache:"no-store" })).text();
-      const live = (html.match(/const BUDGY_VERSION = "([\d.]+)"/)||[])[1];
-      if (live && live !== BUDGY_VERSION) return setAlertMsg(`Une nouvelle version de Budgy est en ligne (v${live}, cet onglet est en v${BUDGY_VERSION}). Rechargez la page (Ctrl+F5) puis cliquez à nouveau sur Programmer.`);
-    } catch {}
+    if (!(await versionAJour("Programmer"))) return;
     // L'extension Claude in Chrome est indispensable : on la détecte via ses fichiers accessibles aux pages web.
     if (!(await claudeInChromeInstalle())) return setNoExt(true);
     setNoExt(false);
     const id = ensureSavedForBackoffice();
-    let q = buildBackofficePrompt({ ...form, id }, lines, { testFirst:false });
-    const tooLong = q.length > 13500;
-    if (tooLong) { await copyText(q); q = q.split("\n")[0] + "\nLes instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
-    window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
-    if (tooLong) setAlertMsg("Claude s'ouvre sur une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez.");
+    await ouvrirClaude(buildBackofficePrompt({ ...form, id }, lines, { testFirst:false }));
   };
   const [noExt, setNoExt] = useState(false);
 
@@ -1182,7 +1234,15 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
                 return <span style={{ background:`${color}18`, border:`1px solid ${color}55`, color, borderRadius:8, padding:"5px 12px", fontSize:12, fontWeight:600 }}>{labels[st]||st}</span>;
               })()}
             </div>
-            <button onClick={tryClose} title="Fermer (les données sont enregistrées automatiquement)" style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
+            <div style={{ display:"flex", alignItems:"center", gap:10 }}>
+              {!isNew&&canDelete&&onDelete&&(
+                <button onClick={()=>setConfirmDel(true)} title="Supprimer l'opération"
+                  style={{ background:"rgba(239,68,68,0.12)", border:"none", borderRadius:7, padding:"6px 8px", cursor:"pointer", lineHeight:0 }}>
+                  <svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="#fca5a5" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
+                </button>
+              )}
+              <button onClick={tryClose} title="Fermer (les données sont enregistrées automatiquement)" style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
+            </div>
           </div>
 
           {/* Ligne 1 : Marque · Fournisseur · Date début · Date fin · Devise [· Taux] */}
@@ -1359,6 +1419,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
             <div style={{ display:"flex", gap:10, marginTop:10 }}>
               <button onClick={addRow} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>✏️ Ajouter une ligne</button>
               <button onClick={()=>setShowPaste(true)} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>📥 Importer des données</button>
+              <button onClick={chercherAR} disabled={!form.products.length} title="Claude cherche sur LDLC.com la Ref LDLC des produits à partir de leur Ref partenaire (résultat unique uniquement)" style={{ ...btnG, fontSize:14, padding:"9px 20px", opacity:form.products.length?1:0.4 }}>🔎 Chercher les AR</button>
               <button onClick={copyLdlcRefs} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>{refsCopied?"✓ Refs copiées":"📑 Copier les refs LDLC"}</button>
               <button onClick={toggleAllBarre} disabled={!form.products.length} style={{ ...btnG, fontSize:14, padding:"9px 20px", marginLeft:"auto", opacity:form.products.length?1:0.4 }}>🏷️ Activer/désactiver les prix barrés</button>
             </div>
@@ -1463,14 +1524,6 @@ Voulez-vous quand même ajouter les ventes correspondantes ?`}
               </div>
             );
           })()}
-          {!isNew&&canDelete&&onDelete&&(
-            <div style={{ display:"flex", justifyContent:"flex-end", marginTop:16 }}>
-              <button onClick={()=>setConfirmDel(true)} title="Supprimer l'opération"
-                style={{ background:"rgba(239,68,68,0.12)", border:"1px solid rgba(239,68,68,0.45)", color:"#ef4444", borderRadius:9, padding:"8px 10px", cursor:"pointer", lineHeight:0 }}>
-                <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="#ef4444" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round"><path d="M3 6h18"/><path d="M8 6V4h8v2"/><path d="M19 6l-1 14H6L5 6"/><path d="M10 11v6M14 11v6"/></svg>
-              </button>
-            </div>
-          )}
           {confirmDel&&<ConfirmModal message={"Supprimer définitivement l'opération « "+[form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ")+" » ?\nCette action est irréversible."} confirmLabel="Supprimer" cancelLabel="Annuler" danger
             onConfirm={()=>{ deletedRef.current=true; setConfirmDel(false); onDelete(form.id||op.id); }} onCancel={()=>setConfirmDel(false)} />}
         </div>
@@ -1658,12 +1711,42 @@ function App() {
     return op;
   };
   const boHash = useRef((window.location.hash.match(/^#programme-(.+)$/)||[])[1]||null);
-  const boReturnTab = useRef(!!boHash.current);
+  // Retour de la recherche des AR : budgy…#ar-<id>=<{refPartenaire:AR}>
+  const arHash = useRef((()=>{ const m=window.location.hash.match(/^#ar-([^=]+)=(.+)$/); if (!m) return null; try { return { opId:decodeURIComponent(m[1]), map:JSON.parse(decodeURIComponent(m[2])) }; } catch { return null; } })());
+  const boReturnTab = useRef(!!boHash.current||!!arHash.current);
+  const applyArDone=(opId,map)=>{
+    const op=opsRef.current.find(o=>o.id===opId);
+    if (!op) return null;
+    let n=0;
+    const products=(op.products||[]).map(p=>{ const ar=!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]; if (ar) { n++; return {...p, refLdlc:ar}; } return p; });
+    if (n) persist(opsRef.current.map(o=>o.id===opId?{...o, products}:o));
+    window.dispatchEvent(new CustomEvent("budgy-ar-done", { detail:{ opId, map } }));
+    return { op, n };
+  };
+  useEffect(()=>{
+    const a=arHash.current;
+    if (!a||loading) return;
+    arHash.current=null;
+    history.replaceState(null,"",window.location.pathname+window.location.search);
+    const opName=o=>[o?.marque, o?.idPartner||o?.idLdlc].filter(Boolean).join(" ")||a.opId;
+    let acked=null, ch=null;
+    try { ch=new BroadcastChannel("budgy"); ch.onmessage=e=>{ if (e.data?.type==="ar_ack"&&e.data.opId===a.opId) acked=e.data.n; }; ch.postMessage({ type:"ar_done", opId:a.opId, map:a.map }); } catch {}
+    setTimeout(()=>{
+      if (ch) ch.close();
+      let r;
+      if (acked==null) r=applyArDone(a.opId,a.map);
+      const op=opsRef.current.find(o=>o.id===a.opId);
+      if (!op) { setBoBanner({ ok:false, text:`Opération ${a.opId} introuvable dans Budgy : réf LDLC non enregistrées.` }); return; }
+      const n=acked!=null?acked:(r?.n||0);
+      setBoBanner({ ok:true, text:`${n} réf LDLC renseignée${n>1?"s":""} dans l'opération ${opName(op)}.${acked!=null?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
+    }, 1200);
+  },[loading]);
   useEffect(()=>{
     let ch; try { ch=new BroadcastChannel("budgy"); } catch { return; }
     ch.onmessage=e=>{
       const m=e.data||{};
       if (m.type==="bo_done" && !boReturnTab.current) { const op=applyBoDone(m.opId); if (op) ch.postMessage({ type:"bo_ack", opId:m.opId }); }
+      if (m.type==="ar_done" && !boReturnTab.current && m.map) { const r=applyArDone(m.opId, m.map); if (r) ch.postMessage({ type:"ar_ack", opId:m.opId, n:r.n }); }
     };
     return ()=>ch.close();
   },[]);
