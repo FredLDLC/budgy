@@ -867,16 +867,18 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.15.2";
+const BUDGY_VERSION = "1.15.3";
 
-// Détection de l'extension Claude in Chrome : elle expose quelques fichiers aux pages web (noms qui changent avec ses mises à jour).
+// Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
+// explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
+// Une fois l'extension vue dans ce navigateur, on le mémorise : un fichier renommé par une mise à jour ne bloque donc pas.
 const CLAUDE_EXT_ID = "fcoeoabgfenejglbffodgkkbkcdhcgfn";
 const CLAUDE_EXT_FILES = ["assets/agent-visual-indicator.js-B6EAoWzw.js", "assets/accessibility-tree.js-CFdLdnX0.js"];
 const claudeInChromeInstalle = async () => {
   for (const f of CLAUDE_EXT_FILES) {
-    try { const r = await fetch(`chrome-extension://${CLAUDE_EXT_ID}/${f}`); if (r.ok) return true; } catch {}
+    try { const r = await fetch(`chrome-extension://${CLAUDE_EXT_ID}/${f}`); if (r.ok) { try { localStorage.setItem("budgy.claudeExtVue", new Date().toISOString()); } catch {} return true; } } catch {}
   }
-  return false;
+  try { return !!localStorage.getItem("budgy.claudeExtVue"); } catch { return false; }
 };
 
 // ─── Programmation back-office ───────────────────────────────────────────────
@@ -1135,7 +1137,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
       if (live && live !== BUDGY_VERSION) return setAlertMsg(`Une nouvelle version de Budgy est en ligne (v${live}, cet onglet est en v${BUDGY_VERSION}). Rechargez la page (Ctrl+F5) puis cliquez à nouveau sur Programmer.`);
     } catch {}
     // L'extension Claude in Chrome est indispensable : on la détecte via ses fichiers accessibles aux pages web.
-    if (!force?.sansExtension && !(await claudeInChromeInstalle())) return setNoExt(true);
+    if (!(await claudeInChromeInstalle())) return setNoExt(true);
     setNoExt(false);
     const id = ensureSavedForBackoffice();
     let q = buildBackofficePrompt({ ...form, id }, lines, { testFirst:false });
@@ -1428,7 +1430,7 @@ Voulez-vous quand même ajouter les ventes correspondantes ?`}
             onCancel={handleUnknownSkip}
           />}
           {boConfirm&&<ConfirmModal message={"Ces éléments ne seront pas programmés :\n"+boConfirm.join("\n")+"\n\nProgrammer quand même les autres produits ?"} confirmLabel="Programmer" cancelLabel="Annuler" onConfirm={()=>programmer(true)} onCancel={()=>setBoConfirm(null)} />}
-          {noExt&&<ConfirmModal message={"L'extension Claude in Chrome n'est pas installée.\n\nElle est nécessaire pour que Claude programme les promos dans le back-office (navigateur Chrome)."} confirmLabel="Continuer quand même" cancelLabel="Fermer" onConfirm={()=>programmer({ sansExtension:true })} onCancel={()=>setNoExt(false)} />}
+          {noExt&&<AlertModal message={"L'extension Claude in Chrome n'est pas installée."} onClose={()=>setNoExt(false)} />}
 
           {/* Boutons : Programmer dans le backoffice (Claude) · Exporter le rapport — le statut s'affiche dans le bouton */}
           {(()=>{

@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.15.3
+- Popup « L'extension Claude in Chrome n'est pas installée » : un seul bouton OK
+- Détection de l'extension plus durable : une fois l'extension vue dans un navigateur, Budgy le mémorise, pour qu'une mise à jour de l'extension (qui renomme ses fichiers) ne déclenche pas le message à tort
+
 ## v1.15.2
 - Programmer dans le backoffice : Budgy vérifie que l'extension Claude in Chrome est installée. Si oui, Claude s'ouvre directement avec la demande, sans message intermédiaire. Sinon : « L'extension Claude in Chrome n'est pas installée » (avec « Continuer quand même », au cas où une mise à jour de l'extension fausserait la détection)
 - Programmation visible en direct dans l'onglet gestionweb : tableau des produits avec le statut de chaque ligne (contrôle, création, créée, erreur), liste des promos du produit affichée après chaque création, résumé final pendant 5 s avant le retour automatique dans Budgy. Claude laisse l'onglet au premier plan
