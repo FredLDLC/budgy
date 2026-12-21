@@ -34,7 +34,8 @@ async function supaSet(table, id, value) {
   await fetch(`${SUPA_URL}/rest/v1/${table}`, {
     method: "POST",
     headers: { "apikey": SUPA_KEY, "Authorization": "Bearer "+SUPA_KEY, "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates" },
-    body: JSON.stringify({ id, data: value })
+    body: JSON.stringify({ id, data: value }),
+    keepalive: JSON.stringify(value).length < 60000
   });
 }
 async function supaGetPhoto(userId) {
@@ -866,7 +867,7 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.14.4";
+const BUDGY_VERSION = "1.15.0";
 
 // ─── Programmation back-office ───────────────────────────────────────────────
 // Formulaire "Ajouter une promotion" de gestionweb (iframe produit_promo-edit) : ids des cases enseignes.
@@ -895,13 +896,14 @@ function checkBackofficeLines(form) {
     if (budget!==null&&(isNaN(budget)||budget<0)) errs.push("Budget HT illisible");
     if (ref) seen[ref]=true;
     const finEur = budget>0 ? Math.round(budget*rate*100)/100 : null;
-    return { i, ref, designation:p.designation||"", prix, finEur, errs };
+    const barre = p.prixBarre!=null ? p.prixBarre!==false : form.prixBarre!==false;
+    return { i, ref, designation:p.designation||"", prix, finEur, barre, errs };
   });
 }
 
 // Script exécuté par Claude in Chrome dans un onglet gestionweb : contrôle toutes les lignes (réf, financement, chevauchements),
 // puis crée les promos en appelant directement produit_promo_add.asp (même requête que le formulaire) et vérifie la liste.
-const BO_SCRIPT = "await (async()=>{\nconst C=__CFG__;\nconst B='/produits/general/', dec=new TextDecoder('windows-1252');\nconst get=async u=>{const r=await fetch(B+u,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return dec.decode(await r.arrayBuffer());};\nconst dt=(s,eod)=>{const m=String(s).match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})(?:\\s+(\\d{2}):(\\d{2}))?/);if(!m)return null;return new Date(+m[3],m[2]-1,+m[1],m[4]!=null?+m[4]:(eod?23:0),m[5]!=null?+m[5]:(eod?59:0));};\nconst iso=s=>{const[a,b]=s.split('T'),d=a.split('-'),t=b.split(':');return new Date(+d[0],d[1]-1,+d[2],+t[0],+t[1]);};\nconst fmt=d=>d.toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});\nconst S=Object.keys(C.sites).filter(k=>C.sites[k]).sort(), OS=iso(C.start), OE=iso(C.end);\nconst list=async ref=>{\n  const h=await get('produit_promo.asp?code='+encodeURIComponent(ref)+'&panorama=1');\n  if(h.indexOf('Ajouter une promotion')<0)throw new Error('liste des promos illisible (session back-office expirée ?)');\n  const d=new DOMParser().parseFromString(h,'text/html');\n  return[...d.querySelectorAll('tr')].filter(r=>r.cells.length>4&&/Modifier/.test(r.cells[0].textContent)).map(r=>{\n    const c=[...r.cells].map(x=>x.textContent.trim());\n    return{s:dt(c[1]),e:dt(c[2],true),txt:c[1]+' → '+c[2],sites:[...r.querySelectorAll('img')].map(i=>((i.getAttribute('src')||'').match(/favicon_(\\d+)/)||[])[1]).filter(Boolean).sort(),prix:parseFloat(c[4].replace(/[^\\d,.]/g,'').replace(',','.')),cree:c[13]||''};\n  });\n};\nconst out={script:'Budgy '+C.version,statut:'',lignes:[],budgyUrl:''};\nconst L=C.lignes.map(l=>({...l}));\n// 1. Contrôle de toutes les lignes avant de créer quoi que ce soit\nfor(const l of L){\n  const pb=[];\n  const p=parseFloat(l.prix), f=l.fin===''?null:parseFloat(l.fin);\n  if(!(p>0))pb.push('prix promo invalide');\n  if(f!==null&&(!(f>=0)||f>0.5*p))pb.push('financement supérieur à 50 % du prix promo TTC (bloqué par le back-office)');\n  try{\n    const t=await get('histo_prix.asp?id='+encodeURIComponent(l.ref));\n    const title=(t.match(/<title>([\\s\\S]*?)<\\/title>/i)||[])[1];\n    if(!title||!title.trim())pb.push('réf introuvable dans le back-office');\n    else{\n      const ex=await list(l.ref); l.avant=ex.length; l.cles=ex.map(x=>x.txt+'|'+x.prix+'|'+x.sites.join()+'|'+x.cree);\n      if(ex.some(x=>!x.s||!x.e))pb.push('une promo existante a des dates illisibles');\n      ex.filter(x=>x.s&&x.e&&x.s<=OE&&x.e>=OS&&x.sites.some(s=>S.includes(s))).forEach(x=>pb.push('chevauchement avec la promo existante du '+x.txt+' (enseignes '+x.sites.join(',')+', '+x.prix+' €)'));\n    }\n  }catch(e){pb.push(e.message);}\n  if(pb.length)out.lignes.push({ref:l.ref,statut:'problème',commentaire:pb.join(' ; ')});\n}\nif(out.lignes.length||C.dry){out.statut=out.lignes.length?'interrompu':'controle_ok';out.message=out.lignes.length?'Processus interrompu : rien n\\'a été créé.':'Contrôle OK (mode test à blanc, rien créé).';return out;}\n// 2. Création\nconst created=[];\nconst create=async(from,to)=>{\n  for(let i=from;i<to;i++){\n    const l=L[i];\n    const q=new URLSearchParams({maj:'1',mode:'add',code:l.ref,panorama:'1',PPO_ID:'',sites:S.join(','),prixpromottc:parseFloat(l.prix).toFixed(2),pourcentage:''});\n    if(C.prixBarre)q.append('norefprice','1');\n    q.append('quantitemax','');q.append('quantitemaxsite','');q.append('quantitemaxglobale','');\n    q.append('financementparpieceht',l.fin===''?'':parseFloat(l.fin).toFixed(2));\n    S.forEach(s=>q.append(s,s));\n    q.append('startdate',C.start);q.append('enddate',C.end);\n    let err='';\n    try{\n      await get('produit_promo_add.asp?'+q.toString());\n      // Vérification : la nouvelle promo est la ligne absente de la liste relevée avant création.\n      // Relecture jusqu'à 8 fois (2 s d'intervalle) le temps que la liste soit à jour.\n      let nouv=[],ex=[];\n      for(let k=0;k<8&&!nouv.length;k++){if(k)await new Promise(r=>setTimeout(r,2000));ex=await list(l.ref);nouv=ex.filter(x=>!(l.cles||[]).includes(x.txt+'|'+x.prix+'|'+x.sites.join()+'|'+x.cree));}\n      if(!nouv.length){err='aucune nouvelle promo dans la liste après validation (lu en tête de liste : '+(ex.slice(0,3).map(x=>x.txt+' '+x.prix+' € ['+x.sites.join(',')+']').join(' / ')||'aucune promo')+')';}\n      else{\n        const x=nouv[0], ecarts=[];\n        if(!(x.s&&x.s.getTime()===OS.getTime()))ecarts.push('début lu '+(x.txt.split(' → ')[0]));\n        if(!(x.e&&x.e.getTime()===OE.getTime()))ecarts.push('fin lue '+(x.txt.split(' → ')[1]));\n        if(!(Math.abs(x.prix-parseFloat(l.prix))<0.005))ecarts.push('prix lu '+x.prix+' €');\n        if(x.sites.join()!==S.join())ecarts.push('enseignes lues ['+x.sites.join(',')+'] au lieu de ['+S.join(',')+']');\n        if(ecarts.length)l.ecart='créée mais à vérifier : '+ecarts.join(' ; ');\n      }\n    }catch(e){err=e.message;}\n    if(err){out.lignes.push({ref:l.ref,statut:'erreur',commentaire:err+'. Arrêt : les lignes suivantes n\\'ont pas été traitées.'});for(let j=i+1;j<L.length;j++)out.lignes.push({ref:L[j].ref,statut:'non traitée',commentaire:'arrêt après erreur'});return false;}\n    created.push(l.ref);\n    if(l.ecart){out.lignes.push({ref:l.ref,statut:'créée (écart)',commentaire:l.ecart+'. Arrêt : les lignes suivantes n\\'ont pas été traitées.'});for(let j=i+1;j<L.length;j++)out.lignes.push({ref:L[j].ref,statut:'non traitée',commentaire:'arrêt après écart'});return false;}\n    out.lignes.push({ref:l.ref,statut:'créée',commentaire:fmt(OS)+' → '+fmt(OE)+', '+parseFloat(l.prix).toFixed(2)+' € TTC, enseignes '+S.join(',')});\n  }\n  return true;\n};\nconst finish=allOk=>{\n  out.statut=allOk?'termine':'arrete';\n  out.budgyUrl=created.length?C.budgy+'#programme-'+encodeURIComponent(C.opId):'';\n  if(out.budgyUrl){out.budgy='ouverture automatique de Budgy dans cet onglet';setTimeout(()=>{location.href=out.budgyUrl;},800);}\n  return out;\n};\nconst reloadList=()=>{try{const f=document.querySelector('iframe[name=\"produit_promo-edit\"]');if(f)f.contentWindow.location.reload();}catch(e){}};\nif(C.testFirst&&L.length>1){\n  const ok=await create(0,1);\n  if(!ok)return finish(false);\n  reloadList();\n  window.__budgyBO={suite:async()=>{out.lignes=out.lignes.filter(x=>x.statut==='créée');const ok2=await create(1,L.length);return finish(ok2);}};\n  out.statut='test';out.message='Première promo créée. Après validation, lancer : await window.__budgyBO.suite()';\n  return out;\n}\nconst ok=await create(0,L.length);\nreloadList();\nreturn finish(ok);\n})()";
+const BO_SCRIPT = "await (async()=>{\nconst C=__CFG__;\nconst B='/produits/general/', dec=new TextDecoder('windows-1252');\nconst get=async u=>{const r=await fetch(B+u,{credentials:'same-origin',cache:'no-store'});if(!r.ok)throw new Error('HTTP '+r.status);return dec.decode(await r.arrayBuffer());};\nconst dt=(s,eod)=>{const m=String(s).match(/(\\d{2})\\/(\\d{2})\\/(\\d{4})(?:\\s+(\\d{2}):(\\d{2}))?/);if(!m)return null;return new Date(+m[3],m[2]-1,+m[1],m[4]!=null?+m[4]:(eod?23:0),m[5]!=null?+m[5]:(eod?59:0));};\nconst iso=s=>{const[a,b]=s.split('T'),d=a.split('-'),t=b.split(':');return new Date(+d[0],d[1]-1,+d[2],+t[0],+t[1]);};\nconst fmt=d=>d.toLocaleString('fr-FR',{dateStyle:'short',timeStyle:'short'});\nconst S=Object.keys(C.sites).filter(k=>C.sites[k]).sort(), OS=iso(C.start), OE=iso(C.end);\nconst list=async ref=>{\n  const h=await get('produit_promo.asp?code='+encodeURIComponent(ref)+'&panorama=1');\n  if(h.indexOf('Ajouter une promotion')<0)throw new Error('liste des promos illisible (session back-office expirée ?)');\n  const d=new DOMParser().parseFromString(h,'text/html');\n  return[...d.querySelectorAll('tr')].filter(r=>r.cells.length>4&&/Modifier/.test(r.cells[0].textContent)).map(r=>{\n    const c=[...r.cells].map(x=>x.textContent.trim());\n    return{s:dt(c[1]),e:dt(c[2],true),txt:c[1]+' → '+c[2],sites:[...r.querySelectorAll('img')].map(i=>((i.getAttribute('src')||'').match(/favicon_(\\d+)/)||[])[1]).filter(Boolean).sort(),prix:parseFloat(c[4].replace(/[^\\d,.]/g,'').replace(',','.')),cree:c[13]||''};\n  });\n};\nconst out={script:'Budgy '+C.version,statut:'',lignes:[],budgyUrl:''};\nconst L=C.lignes.map(l=>({...l}));\n// 1. Contrôle de toutes les lignes avant de créer quoi que ce soit\nfor(const l of L){\n  const pb=[];\n  const p=parseFloat(l.prix), f=l.fin===''?null:parseFloat(l.fin);\n  if(!(p>0))pb.push('prix promo invalide');\n  if(f!==null&&(!(f>=0)||f>0.5*p))pb.push('financement supérieur à 50 % du prix promo TTC (bloqué par le back-office)');\n  try{\n    const t=await get('histo_prix.asp?id='+encodeURIComponent(l.ref));\n    const title=(t.match(/<title>([\\s\\S]*?)<\\/title>/i)||[])[1];\n    if(!title||!title.trim())pb.push('réf introuvable dans le back-office');\n    else{\n      const ex=await list(l.ref); l.avant=ex.length; l.cles=ex.map(x=>x.txt+'|'+x.prix+'|'+x.sites.join()+'|'+x.cree);\n      if(ex.some(x=>!x.s||!x.e))pb.push('une promo existante a des dates illisibles');\n      ex.filter(x=>x.s&&x.e&&x.s<=OE&&x.e>=OS&&x.sites.some(s=>S.includes(s))).forEach(x=>pb.push('chevauchement avec la promo existante du '+x.txt+' (enseignes '+x.sites.join(',')+', '+x.prix+' €)'));\n    }\n  }catch(e){pb.push(e.message);}\n  if(pb.length)out.lignes.push({ref:l.ref,statut:'problème',commentaire:pb.join(' ; ')});\n}\nif(out.lignes.length||C.dry){out.statut=out.lignes.length?'interrompu':'controle_ok';out.message=out.lignes.length?'Processus interrompu : rien n\\'a été créé.':'Contrôle OK (mode test à blanc, rien créé).';return out;}\n// 2. Création\nconst created=[];\nconst create=async(from,to)=>{\n  for(let i=from;i<to;i++){\n    const l=L[i];\n    const q=new URLSearchParams({maj:'1',mode:'add',code:l.ref,panorama:'1',PPO_ID:'',sites:S.join(','),prixpromottc:parseFloat(l.prix).toFixed(2),pourcentage:''});\n    if(l.barre)q.append('norefprice','1');\n    q.append('quantitemax','');q.append('quantitemaxsite','');q.append('quantitemaxglobale','');\n    q.append('financementparpieceht',l.fin===''?'':parseFloat(l.fin).toFixed(2));\n    S.forEach(s=>q.append(s,s));\n    q.append('startdate',C.start);q.append('enddate',C.end);\n    let err='';\n    try{\n      await get('produit_promo_add.asp?'+q.toString());\n      // Vérification : la nouvelle promo est la ligne absente de la liste relevée avant création.\n      // Relecture jusqu'à 8 fois (2 s d'intervalle) le temps que la liste soit à jour.\n      let nouv=[],ex=[];\n      for(let k=0;k<8&&!nouv.length;k++){if(k)await new Promise(r=>setTimeout(r,2000));ex=await list(l.ref);nouv=ex.filter(x=>!(l.cles||[]).includes(x.txt+'|'+x.prix+'|'+x.sites.join()+'|'+x.cree));}\n      if(!nouv.length){err='aucune nouvelle promo dans la liste après validation (lu en tête de liste : '+(ex.slice(0,3).map(x=>x.txt+' '+x.prix+' € ['+x.sites.join(',')+']').join(' / ')||'aucune promo')+')';}\n      else{\n        const x=nouv[0], ecarts=[];\n        if(!(x.s&&x.s.getTime()===OS.getTime()))ecarts.push('début lu '+(x.txt.split(' → ')[0]));\n        if(!(x.e&&x.e.getTime()===OE.getTime()))ecarts.push('fin lue '+(x.txt.split(' → ')[1]));\n        if(!(Math.abs(x.prix-parseFloat(l.prix))<0.005))ecarts.push('prix lu '+x.prix+' €');\n        if(x.sites.join()!==S.join())ecarts.push('enseignes lues ['+x.sites.join(',')+'] au lieu de ['+S.join(',')+']');\n        if(ecarts.length)l.ecart='créée mais à vérifier : '+ecarts.join(' ; ');\n      }\n    }catch(e){err=e.message;}\n    if(err){out.lignes.push({ref:l.ref,statut:'erreur',commentaire:err+'. Arrêt : les lignes suivantes n\\'ont pas été traitées.'});for(let j=i+1;j<L.length;j++)out.lignes.push({ref:L[j].ref,statut:'non traitée',commentaire:'arrêt après erreur'});return false;}\n    created.push(l.ref);\n    if(l.ecart){out.lignes.push({ref:l.ref,statut:'créée (écart)',commentaire:l.ecart+'. Arrêt : les lignes suivantes n\\'ont pas été traitées.'});for(let j=i+1;j<L.length;j++)out.lignes.push({ref:L[j].ref,statut:'non traitée',commentaire:'arrêt après écart'});return false;}\n    out.lignes.push({ref:l.ref,statut:'créée',commentaire:fmt(OS)+' → '+fmt(OE)+', '+parseFloat(l.prix).toFixed(2)+' € TTC, enseignes '+S.join(',')});\n  }\n  return true;\n};\nconst finish=allOk=>{\n  out.statut=allOk?'termine':'arrete';\n  out.budgyUrl=created.length?C.budgy+'#programme-'+encodeURIComponent(C.opId):'';\n  if(out.budgyUrl){out.budgy='ouverture automatique de Budgy dans cet onglet';setTimeout(()=>{location.href=out.budgyUrl;},800);}\n  return out;\n};\nconst reloadList=()=>{try{const f=document.querySelector('iframe[name=\"produit_promo-edit\"]');if(f)f.contentWindow.location.reload();}catch(e){}};\nif(C.testFirst&&L.length>1){\n  const ok=await create(0,1);\n  if(!ok)return finish(false);\n  reloadList();\n  window.__budgyBO={suite:async()=>{out.lignes=out.lignes.filter(x=>x.statut==='créée');const ok2=await create(1,L.length);return finish(ok2);}};\n  out.statut='test';out.message='Première promo créée. Après validation, lancer : await window.__budgyBO.suite()';\n  return out;\n}\nconst ok=await create(0,L.length);\nreloadList();\nreturn finish(ok);\n})()";
 
 function buildBackofficePrompt(form, lines, { testFirst }) {
   const ok = lines.filter(l=>!l.errs.length);
@@ -909,12 +911,16 @@ function buildBackofficePrompt(form, lines, { testFirst }) {
   const name = [form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ");
   const cfg = {
     version: BUDGY_VERSION, opId: form.id, budgy: window.location.origin + window.location.pathname,
-    sites, prixBarre: form.prixBarre!==false,
+    sites,
     start: form.dateStart+"T00:00", end: form.dateEnd+"T23:59", testFirst: !!testFirst,
-    lignes: ok.map(l=>({ ref:l.ref, prix:l.prix.toFixed(2), fin:l.finEur?l.finEur.toFixed(2):"" })),
+    lignes: ok.map(l=>({ ref:l.ref, prix:l.prix.toFixed(2), fin:l.finEur?l.finEur.toFixed(2):"", barre:l.barre?1:0 })),
   };
   const script = BO_SCRIPT.replace("__CFG__", JSON.stringify(cfg));
+  const titre = `Opération ${name}`;
   const steps = [
+    titre,
+    `Donne à cette conversation le titre « ${titre} ».`,
+    "",
     `Programme dans le back-office LDLC, avec Claude in Chrome, l'opération Budgy « ${name} » : ${ok.length} promo(s), du ${displayDate(form.dateStart)} au ${displayDate(form.dateEnd)}.`,
     "Le script ci-dessous fait tout (contrôles, création, vérification, retour dans Budgy). Fais uniquement les actions décrites, le plus vite possible : ne lis pas la page, pas de capture, aucune vérification en plus.",
     "",
@@ -929,133 +935,12 @@ function buildBackofficePrompt(form, lines, { testFirst }) {
   return steps.join("\n");
 }
 
-function BackofficeModal({ form, setField, onEnsureSaved, onClose }) {
-  const [testFirst, setTestFirst] = useState(true);
-  const [copied, setCopied] = useState(false);
-  const [showText, setShowText] = useState(false);
-  const lines = checkBackofficeLines(form);
-  const ok = lines.filter(l=>!l.errs.length);
-  const ens = BO_SITES.filter(s=>(form.enseignes||[]).includes(s.value));
-  const opErrs = [];
-  if (!form.dateStart||!form.dateEnd) opErrs.push("Renseignez les dates de début et de fin de l'opération.");
-  if (!ens.length) opErrs.push("Cochez au moins une enseigne.");
-  if (!ok.length) opErrs.push("Aucun produit prêt : il faut une Ref LDLC (code AR) et un prix promo TTC.");
-  const canCopy = !opErrs.length;
-  const text = canCopy ? buildBackofficePrompt(form, lines, { testFirst }) : "";
-  const noBoSite = (form.enseignes||[]).filter(e=>BO_SITES.some(s=>s.value===e&&!s.id));
-  const copyText = async (t) => {
-    try { await navigator.clipboard.writeText(t); }
-    catch {
-      const ta=document.createElement("textarea"); ta.value=t; ta.style.position="fixed"; ta.style.opacity="0";
-      document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch {} document.body.removeChild(ta);
-    }
-  };
-  // Ouvre l'appli Claude Desktop sur une nouvelle conversation, demande pré-remplie (lien claude://, limite ~14 000 caractères).
-  const tooLong = text.length > 13500;
-  const [stale, setStale] = useState(false);
-  const execute = async () => {
-    // Un onglet ouvert avant une mise à jour générerait l'ancien script : on vérifie la version en ligne.
-    try {
-      const html = await (await fetch(window.location.pathname + "?v=" + Date.now(), { cache:"no-store" })).text();
-      const live = (html.match(/const BUDGY_VERSION = "([\d.]+)"/)||[])[1];
-      if (live && live !== BUDGY_VERSION) { setStale(live); return; }
-    } catch {}
-    // L'opération doit être enregistrée (identifiant) pour que Budgy puisse la passer en « programmé » au retour de Claude.
-    const id = onEnsureSaved();
-    let q = buildBackofficePrompt({ ...form, id }, lines, { testFirst });
-    if (tooLong) { await copyText(q); q = "Les instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
-    window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
-    setCopied(true);
-  };
-  const th = { textAlign:"left", color:"#64748b", padding:"6px 9px", fontWeight:700, fontSize:11, whiteSpace:"nowrap" };
-  const td = { padding:"7px 9px", fontSize:12.5, verticalAlign:"top", color:"#cbd5e1" };
-  const nbErr = lines.length-ok.length;
-  return (
-    <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.9)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:1200, padding:16 }} onClick={e=>{if(e.target===e.currentTarget)onClose();}}>
-      <div style={{ background:"#0f172a", border:"1px solid rgba(255,255,255,0.12)", borderRadius:18, width:"100%", maxWidth:860, maxHeight:"92vh", overflowY:"auto", padding:30 }}>
-        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:18 }}>
-          <h2 style={{ margin:0, color:"#f1f5f9", fontSize:19, fontWeight:800 }}>🚀 Programmer dans le backoffice</h2>
-          <button onClick={onClose} style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
-        </div>
-
-        <div style={{ marginBottom:14 }}>
-          <div>
-            <label style={lbl}>Prix barré</label>
-            <label style={{ display:"flex", alignItems:"center", gap:8, color:"#f1f5f9", fontSize:13, cursor:"pointer" }}>
-              <input type="checkbox" checked={form.prixBarre!==false} onChange={e=>setField("prixBarre",e.target.checked)} style={{ accentColor:"#3b82f6", width:15, height:15 }} />
-              Afficher le prix barré
-            </label>
-            <div style={{ color:"#64748b", fontSize:11, marginTop:3 }}>Si la case est décochée, le prix remisé s'affiche directement.</div>
-          </div>
-        </div>
-
-        <div style={{ maxHeight:260, overflow:"auto", border:"1px solid rgba(255,255,255,0.08)", borderRadius:10, marginBottom:12 }}>
-          <table style={{ width:"100%", borderCollapse:"collapse" }}>
-            <thead><tr style={{ borderBottom:"1px solid rgba(255,255,255,0.1)" }}>
-              <th style={th}>Ref LDLC</th><th style={th}>Désignation</th><th style={{...th,textAlign:"right"}}>Prix promo TTC</th><th style={{...th,textAlign:"right"}}>Financement HT</th><th style={th}>Contrôle</th>
-            </tr></thead>
-            <tbody>
-              {lines.map(l=>(
-                <tr key={l.i} style={{ borderBottom:"1px solid rgba(255,255,255,0.05)", background:l.errs.length?"rgba(239,68,68,0.07)":"transparent" }}>
-                  <td style={{ ...td, color:"#93c5fd", fontFamily:"monospace" }}>{l.ref||"—"}</td>
-                  <td style={td}>{l.designation||"—"}</td>
-                  <td style={{ ...td, textAlign:"right", color:"#f1f5f9", fontWeight:600 }}>{l.prix>0?fmt(l.prix,"EUR"):"—"}</td>
-                  <td style={{ ...td, textAlign:"right" }}>{l.finEur?fmt(l.finEur,"EUR"):"—"}</td>
-                  <td style={td}>{l.errs.length?l.errs.map((e,k)=><div key={k} style={{ color:"#fca5a5" }}>{e}</div>):<span style={{ color:"#86efac", fontWeight:700 }}>OK</span>}</td>
-                </tr>
-              ))}
-              {!lines.length&&<tr><td colSpan={5} style={{ ...td, textAlign:"center", color:"#475569", padding:18 }}>Aucun produit</td></tr>}
-            </tbody>
-          </table>
-        </div>
-        {form.currency!=="EUR"&&ok.some(l=>l.finEur)&&<div style={{ color:"#64748b", fontSize:12, marginBottom:10 }}>Financement converti en euros au taux de l'opération (1 {form.currency} = {Number(form.fxRate||0).toFixed(4)} EUR).</div>}
-
-        {opErrs.map((e,k)=><div key={k} style={{ color:"#f59e0b", fontSize:13, marginBottom:8, background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.2)", borderRadius:8, padding:"8px 12px" }}>{e}</div>)}
-        {canCopy&&nbErr>0&&<div style={{ color:"#fca5a5", fontSize:13, marginBottom:10 }}>{nbErr} produit{nbErr>1?"s":""} en erreur ne {nbErr>1?"seront pas programmés":"sera pas programmé"}.</div>}
-        {noBoSite.length>0&&<div style={{ color:"#f59e0b", fontSize:13, marginBottom:10 }}>{noBoSite.join(", ")} : pas de case dans le formulaire du back-office, non programmé.</div>}
-
-        <div style={{ display:"grid", gap:6, marginBottom:16 }}>
-          <label style={{ display:"flex", gap:9, alignItems:"center", color:"#d1d5db", fontSize:13, cursor:"pointer" }}><input type="checkbox" checked={testFirst} onChange={e=>setTestFirst(e.target.checked)} style={{ accentColor:"#3b82f6" }} /><span><b>Tester sur le premier produit</b> : Claude programme une promo, montre le résultat et attend votre feu vert.</span></label>
-        </div>
-
-        <div style={{ display:"flex", gap:10, alignItems:"center", flexWrap:"wrap" }}>
-          {canCopy&&<button onClick={()=>setShowText(s=>!s)} style={{ ...btnG, fontSize:13 }}>{showText?"Masquer le texte":"Voir le texte"}</button>}
-          {canCopy&&<button onClick={()=>copyText(text)} style={{ background:"none", border:"none", color:"#64748b", fontSize:12, cursor:"pointer", textDecoration:"underline" }}>Copier le texte</button>}
-        </div>
-        {stale&&<div style={{ color:"#f59e0b", fontSize:13, marginTop:10, background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.3)", borderRadius:8, padding:"10px 14px" }}>
-          Une nouvelle version de Budgy est en ligne (v{stale}, cet onglet est en v{BUDGY_VERSION}). Rechargez la page (Ctrl+F5) puis cliquez à nouveau sur Exécuter.
-        </div>}
-        {copied&&<div style={{ color:"#93c5fd", fontSize:13, marginTop:10, background:"rgba(59,130,246,0.08)", border:"1px solid rgba(59,130,246,0.3)", borderRadius:8, padding:"10px 14px" }}>
-          {tooLong
-            ? "Claude s'ouvre avec une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez."
-            : "Claude s'ouvre avec la demande déjà remplie : vérifiez que Claude in Chrome est actif, puis appuyez sur Entrée."}
-          {" "}Si au moins une promo est créée, l'opération passe automatiquement en « programmé » dans Budgy.
-        </div>}
-        {showText&&<pre style={{ background:"#111", border:"1px solid rgba(255,255,255,0.1)", borderRadius:8, padding:12, fontSize:11.5, maxHeight:260, overflow:"auto", whiteSpace:"pre-wrap", color:"#cbd5e1", marginTop:10 }}>{text}</pre>}
-
-        <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", gap:12, marginTop:22, paddingTop:16, borderTop:"1px solid rgba(255,255,255,0.08)", flexWrap:"wrap" }}>
-          <div style={{ fontSize:13, color:form.backofficeDate?"#ef4444":"#64748b", fontWeight:form.backofficeDate?700:400 }}>
-            {form.backofficeDate?`Programmé dans le backoffice le ${displayDate(form.backofficeDate)}`:"Pas encore programmé dans le backoffice"}
-          </div>
-          <div style={{ display:"flex", gap:10 }}>
-            <button onClick={onClose} style={btnG}>Fermer</button>
-            <button onClick={canCopy?execute:undefined} disabled={!canCopy} style={{ ...btnP, background:"rgba(59,130,246,0.2)", border:"1px solid #3b82f6", color:"#93c5fd", opacity:canCopy?1:0.4, cursor:canCopy?"pointer":"not-allowed" }}>
-              ▶️ Exécuter ({ok.length} promo{ok.length>1?"s":""})
-            </button>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-}
-
 // ─── Edition Modal ────────────────────────────────────────────────────────────
 function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[], fetchRate }) {
   const isNew = !op?.id;
   const blank = { id:"", idLdlc:"", idPartner:"", fournisseur:"", marque:"", acheteur:currentUser?.name||"", contact:"", enseignes:[], dateStart:"", dateEnd:"", currency:"EUR", fxRate:1, docLdlc:"", docPartner:"", rapportDate:null, products:[], notes:"", prixBarre:true, backofficeDate:null };
   const [form, setForm] = useState(isNew?blank:{ ...blank, ...op, acheteur:op.acheteur||"" });
   const [showPaste, setShowPaste] = useState(false);
-  const [showBackoffice, setShowBackoffice] = useState(false);
   const [refsCopied, setRefsCopied] = useState(false);
   const copyLdlcRefs = async () => {
     const text = form.products.map(p=>(p.refLdlc||"").trim()).filter(Boolean).join(",");
@@ -1078,13 +963,18 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
   const [fetchingRate, setFetchingRate] = useState(false);
   const initialForm = useRef(JSON.stringify(isNew?blank:{...blank,...op,acheteur:op?.acheteur||""}));
   const isDirty = JSON.stringify(form) !== initialForm.current;
-  const tryClose = () => { if(isDirty) setConfirmLeave(true); else onClose(); };
+  // Fermeture (croix, clic en dehors, Échap) : enregistrement automatique. Si l'opération est incomplète, on prévient.
+  const tryClose = () => {
+    if (!isDirty) return onClose();
+    if (valid) return onSave({...form,id:form.id||genId(),totalDu:totalHT||null});
+    setConfirmLeave(true);
+  };
 
   useEffect(()=>{
     const handler = e => { if(e.key==="Escape") tryClose(); };
     window.addEventListener("keydown", handler);
     return ()=>window.removeEventListener("keydown", handler);
-  },[isDirty]);
+  },[form]);
 
   const set = (k,v) => setForm(f=>({...f,[k]:v}));
 
@@ -1112,7 +1002,7 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
     if(dup) setAlertMsg("Ce produit est déjà listé dans cette opération.");
   };
   const removeProd=i=>set("products",form.products.filter((_,j)=>j!==i));
-  const addRow=()=>set("products",[...form.products,{ sku:"", refLdlc:"", designation:"", prixPromo:"", budget:"", qty:"" }]);
+  const addRow=()=>set("products",[...form.products,{ sku:"", refLdlc:"", designation:"", prixPromo:"", prixBarre:true, budget:"", qty:"" }]);
   // Enregistre l'opération avant l'envoi à Claude (il faut un identifiant pour le retour du statut « programmé »)
   const ensureSavedForBackoffice=()=>{
     const saved={...form, id:form.id||genId(), totalDu:totalHT||null};
@@ -1178,6 +1068,69 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
   const cur=form.currency||"EUR";
   const valid=(form.idLdlc.trim()||form.idPartner.trim())&&form.marque.trim()&&form.dateStart&&form.dateEnd&&(form.enseignes||[]).length>0&&form.products.length>0&&form.products.some(p=>(p.sku&&p.sku.trim())||(p.refLdlc&&p.refLdlc.trim()));
 
+  // Sauvegarde automatique : 1,5 s après la dernière modification, dès que l'opération est complète.
+  useEffect(()=>{
+    if (!isDirty||!valid) return;
+    const t=setTimeout(()=>ensureSavedForBackoffice(), 1500);
+    return ()=>clearTimeout(t);
+  },[form]);
+  // Fermeture de l'onglet / du navigateur : on enregistre ce qui ne l'est pas encore ; si l'opération est incomplète, le navigateur demande confirmation.
+  useEffect(()=>{
+    const h=e=>{
+      if (!isDirty) return;
+      if (valid) { ensureSavedForBackoffice(); return; }
+      e.preventDefault(); e.returnValue="";
+    };
+    window.addEventListener("beforeunload", h);
+    return ()=>window.removeEventListener("beforeunload", h);
+  },[form]);
+
+  // Prix barré : par produit, coché par défaut (repli sur l'ancien réglage global de l'opération)
+  const barreOf = p => p.prixBarre!=null ? p.prixBarre!==false : form.prixBarre!==false;
+  const toggleAllBarre = () => {
+    const allOn = form.products.length>0 && form.products.every(barreOf);
+    set("products", form.products.map(p=>({ ...p, prixBarre:!allOn })));
+  };
+
+  // 🖥️ Programmer dans le backoffice (Claude) : contrôle, enregistrement, puis ouverture de Claude avec la demande pré-remplie.
+  const [boConfirm, setBoConfirm] = useState(null);
+  const copyText = async t => {
+    try { await navigator.clipboard.writeText(t); }
+    catch {
+      const ta=document.createElement("textarea"); ta.value=t; ta.style.position="fixed"; ta.style.opacity="0";
+      document.body.appendChild(ta); ta.select(); try { document.execCommand("copy"); } catch {} document.body.removeChild(ta);
+    }
+  };
+  const programmer = async (force) => {
+    if (!valid) return;
+    const lines = checkBackofficeLines(form);
+    const ok = lines.filter(l=>!l.errs.length);
+    if (!BO_SITES.some(s=>s.id&&(form.enseignes||[]).includes(s.value)))
+      return setAlertMsg("Aucune enseigne programmable dans le back-office (LDLC.com, LDLC.pro, TopAchat ou Rue du Commerce).");
+    if (!ok.length)
+      return setAlertMsg("Aucun produit prêt à programmer : il faut une Ref LDLC (AR + 12 chiffres) et un prix promo TTC.");
+    const pbs = [
+      ...lines.filter(l=>l.errs.length).map(l=>`• ${l.ref||l.designation||"Ligne "+(l.i+1)} : ${l.errs.join(", ")}`),
+      ...(form.enseignes||[]).filter(e=>BO_SITES.some(s=>s.value===e&&!s.id)).map(e=>`• ${e} : pas de case dans le back-office, non programmé`),
+    ];
+    if (!force && pbs.length) return setBoConfirm(pbs);
+    setBoConfirm(null);
+    // Un onglet ouvert avant une mise à jour générerait l'ancien script : on vérifie la version en ligne.
+    try {
+      const html = await (await fetch(window.location.pathname + "?v=" + Date.now(), { cache:"no-store" })).text();
+      const live = (html.match(/const BUDGY_VERSION = "([\d.]+)"/)||[])[1];
+      if (live && live !== BUDGY_VERSION) return setAlertMsg(`Une nouvelle version de Budgy est en ligne (v${live}, cet onglet est en v${BUDGY_VERSION}). Rechargez la page (Ctrl+F5) puis cliquez à nouveau sur Programmer.`);
+    } catch {}
+    const id = ensureSavedForBackoffice();
+    let q = buildBackofficePrompt({ ...form, id }, lines, { testFirst:false });
+    const tooLong = q.length > 13500;
+    if (tooLong) { await copyText(q); q = q.split("\n")[0] + "\nLes instructions de programmation Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
+    window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
+    setAlertMsg(tooLong
+      ? "Claude s'ouvre sur une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez.\n\nSi au moins une promo est créée, l'opération passe automatiquement en « programmé »."
+      : "Claude s'ouvre avec la demande déjà remplie : vérifiez que Claude in Chrome est actif, puis appuyez sur Entrée.\n\nSi au moins une promo est créée, l'opération passe automatiquement en « programmé ».");
+  };
+
   const isNonEur = form.currency!=="EUR";
   const COLS=[
     { key:"sku",         label:"Ref partenaire", w:150 },
@@ -1187,6 +1140,7 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
     { key:"_ttc",        label:"Budget TTC",      w:80, readOnly:true },
     ...(isNonEur?[{ key:"_hteur",  label:"Budget HT (€)",  w:90, readOnly:true },{ key:"_ttceur", label:"Budget TTC (€)", w:90, readOnly:true }]:[]),
     { key:"prixPromo",   label:"Prix promo TTC",  w:95, type:"number" },
+    { key:"prixBarre",   label:"Prix barré",      w:70, check:true },
     { key:"qty",         label:"Ventes",          w:80, type:"number" },
     { key:"_totalht",    label:"Total HT",        w:80, readOnly:true },
   ];
@@ -1211,7 +1165,7 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
                 return <span style={{ background:`${color}18`, border:`1px solid ${color}55`, color, borderRadius:8, padding:"5px 12px", fontSize:12, fontWeight:600 }}>{labels[st]||st}</span>;
               })()}
             </div>
-            <button onClick={onClose} style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
+            <button onClick={tryClose} title="Fermer (les données sont enregistrées automatiquement)" style={{ background:"none", border:"none", color:"#64748b", fontSize:24, cursor:"pointer" }}>✕</button>
           </div>
 
           {/* Ligne 1 : Marque · Fournisseur · Date début · Date fin · Devise [· Taux] */}
@@ -1341,7 +1295,11 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
                     <tr key={i}>
                       {COLS.map(c=>(
                         <td key={c.key} style={{ padding:"3px 3px" }}>
-                          {c.key==="_ttc"?(
+                          {c.check?(
+                            <div style={{ display:"flex", justifyContent:"center", alignItems:"center", height:32 }}>
+                              <input type="checkbox" checked={barreOf(p)} onChange={e=>changeProd(i,"prixBarre",e.target.checked)} title="Si la case est décochée, le prix remisé s'affiche directement" style={{ accentColor:"#3b82f6", width:16, height:16, cursor:"pointer" }} />
+                            </div>
+                          ):c.key==="_ttc"?(
                             <div style={{ padding:"7px 8px", color:"#f1f5f9", fontSize:12, whiteSpace:"nowrap", width:"100%" }}>
                               {p.budget?fmt((parseFloat(p.budget)||0)*TVA,cur):"—"}
                             </div>
@@ -1385,6 +1343,7 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
               <button onClick={addRow} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>✏️ Ajouter une ligne</button>
               <button onClick={()=>setShowPaste(true)} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>📥 Importer des données</button>
               <button onClick={copyLdlcRefs} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>{refsCopied?"✓ Refs copiées":"📑 Copier les refs LDLC"}</button>
+              <button onClick={toggleAllBarre} disabled={!form.products.length} style={{ ...btnG, fontSize:14, padding:"9px 20px", marginLeft:"auto", opacity:form.products.length?1:0.4 }}>☑️ Activer/désactiver les prix barrés</button>
             </div>
 
             {/* Total dynamique selon statut */}
@@ -1440,71 +1399,56 @@ function EditionModal({ op, onSave, onPersist, onClose, currentUser, allUsers=[]
 
           {!valid&&(
             <div style={{ color:"#f59e0b", fontSize:13, marginBottom:12, background:"rgba(245,158,11,0.08)", border:"1px solid rgba(245,158,11,0.2)", borderRadius:8, padding:"9px 12px" }}>
-              Pour enregistrer : ID (LDLC ou Partenaire), Marque, dates de début et fin, au moins une Enseigne, et au moins un produit avec Ref partenaire ou Ref LDLC.
+              Pour que l'opération soit enregistrée (automatiquement) : ID (LDLC ou Partenaire), Marque, dates de début et fin, au moins une Enseigne, et au moins un produit avec Ref partenaire ou Ref LDLC.
             </div>
           )}
 
-          <div style={{ display:"flex", gap:12, justifyContent:"space-between", alignItems:"center" }}>
-            <div style={{ display:"flex", alignItems:"center", gap:14 }}>
-              {(()=>{
-                const endDate=form.dateEnd||"";
-                const todayStr=today();
-                const rapportReady=!endDate||endDate<=todayStr;
-                const rapportDate=form.rapportDate||null;
-                const handleExport=()=>{
-                  if(rapportDate){ setRapportReconfirm(true); return; }
-                  exportPdf({...form}); set("rapportDate",todayStr);
-                };
-                return (
-                  <div style={{ display:"flex", alignItems:"center", gap:12 }}>
-                    <button
-                      onClick={rapportReady?handleExport:undefined}
-                      disabled={!rapportReady}
-                      style={{ ...btnG, background:rapportReady?"rgba(59,130,246,0.15)":"rgba(255,255,255,0.04)", border:rapportReady?"1px solid #3b82f6":"1px solid rgba(255,255,255,0.1)", color:rapportReady?"#93c5fd":"#475569", fontWeight:600, cursor:rapportReady?"pointer":"not-allowed", opacity:rapportReady?1:0.6 }}>
-                      ⏏️ Exporter le rapport
-                    </button>
-                    {!rapportReady&&endDate&&(
-                      <span style={{ color:"#6b7280", fontSize:13 }}>Disponible à partir du {displayDate(endDate)}</span>
-                    )}
-                    {rapportReady&&!rapportDate&&(
-                      <span style={{ color:"#3b82f6", fontSize:13 }}>Le rapport est prêt à être exporté</span>
-                    )}
-                    {rapportDate&&(
-                      <span style={{ color:"#22c55e", fontSize:13 }}>Rapport généré le {displayDate(rapportDate)}</span>
-                    )}
-                  </div>
-                );
-              })()}
-              {/* AlertModal for dup refs */}
-              {alertMsg&&<AlertModal message={alertMsg} onClose={()=>setAlertMsg(null)} />}
-              {/* ConfirmModal for unknown paste rows */}
-              {unknownQueue&&unknownQueue.length>0&&<ConfirmModal
-                message={`"${unknownQueue[0].sku||unknownQueue[0].refLdlc}" ne faisait pas partie de la liste initiale.
+          {/* Alertes et confirmations */}
+          {alertMsg&&<AlertModal message={alertMsg} onClose={()=>setAlertMsg(null)} />}
+          {unknownQueue&&unknownQueue.length>0&&<ConfirmModal
+            message={`"${unknownQueue[0].sku||unknownQueue[0].refLdlc}" ne faisait pas partie de la liste initiale.
 
 Voulez-vous quand même ajouter les ventes correspondantes ?`}
-                onConfirm={()=>handleUnknownConfirm(unknownQueue[0])}
-                onCancel={handleUnknownSkip}
-              />}
-            </div>
-            <div style={{ display:"flex", gap:12, alignItems:"center", flexWrap:"wrap", justifyContent:"flex-end" }}>
-              {form.backofficeDate&&<span style={{ color:"#ef4444", fontSize:13, fontWeight:700 }}>Programmé dans le backoffice le {displayDate(form.backofficeDate)}</span>}
-              <button onClick={onClose} style={btnG}>❌ Annuler</button>
-              <button onClick={()=>valid&&setShowBackoffice(true)} title={valid?"":"Complétez l'opération pour la programmer"}
-                style={{ ...btnG, background:"rgba(59,130,246,0.15)", border:"1px solid #3b82f6", color:"#93c5fd", fontWeight:600, opacity:valid?1:0.4, cursor:valid?"pointer":"not-allowed" }}>
-                🚀 Programmer dans le backoffice
-              </button>
-              <button onClick={()=>valid&&onSave({...form,id:form.id||genId(),totalDu:totalHT||null})}
-                style={{ ...btnP, opacity:valid?1:0.4, cursor:valid?"pointer":"not-allowed" }}>
-                ✔️ Sauvegarder les données
-              </button>
-            </div>
-            {showBackoffice&&<BackofficeModal form={form} setField={set} onEnsureSaved={ensureSavedForBackoffice} onClose={()=>setShowBackoffice(false)} />}
-          </div>
+            onConfirm={()=>handleUnknownConfirm(unknownQueue[0])}
+            onCancel={handleUnknownSkip}
+          />}
+          {boConfirm&&<ConfirmModal message={"Ces éléments ne seront pas programmés :\n"+boConfirm.join("\n")+"\n\nProgrammer quand même les autres produits ?"} confirmLabel="Programmer" cancelLabel="Annuler" onConfirm={()=>programmer(true)} onCancel={()=>setBoConfirm(null)} />}
+
+          {/* Boutons : Programmer dans le backoffice (Claude) · Exporter le rapport — le statut s'affiche dans le bouton */}
+          {(()=>{
+            const endDate=form.dateEnd||"";
+            const todayStr=today();
+            const rapportReady=!endDate||endDate<=todayStr;
+            const rapportDate=form.rapportDate||null;
+            const handleExport=()=>{
+              if(rapportDate){ setRapportReconfirm(true); return; }
+              exportPdf({...form}); set("rapportDate",todayStr);
+            };
+            const dual={ display:"flex", flexDirection:"column", alignItems:"center", justifyContent:"center", gap:2, minWidth:230, padding:"9px 20px", lineHeight:1.25 };
+            const sub={ fontSize:11.5, fontWeight:400 };
+            const greyed={ background:"rgba(255,255,255,0.04)", border:"1px solid rgba(255,255,255,0.1)", color:"#475569", opacity:0.6 };
+            const done=!!form.backofficeDate;
+            return (
+              <div style={{ display:"flex", gap:12, justifyContent:"flex-end", alignItems:"stretch", flexWrap:"wrap" }}>
+                <button onClick={()=>valid&&programmer(false)} disabled={!valid} title={valid?"":"Complétez l'opération pour la programmer"}
+                  style={{ ...btnG, ...dual, fontWeight:600, ...(done?greyed:{ background:"#3b82f6", border:"1px solid #3b82f6", color:"#fff" }), ...(valid?{ cursor:"pointer" }:{ opacity:0.4, cursor:"not-allowed" }) }}>
+                  <span>🖥️ Programmer dans le backoffice (Claude)</span>
+                  {done&&<span style={sub}>Programmé le {displayDate(form.backofficeDate)}</span>}
+                </button>
+                <button onClick={rapportReady?handleExport:undefined} disabled={!rapportReady}
+                  style={{ ...btnG, ...dual, fontWeight:600, ...(rapportReady?{ background:"rgba(59,130,246,0.15)", border:"1px solid #3b82f6", color:"#93c5fd", cursor:"pointer" }:{ ...greyed, cursor:"not-allowed" }) }}>
+                  <span>⏏️ Exporter le rapport</span>
+                  {!rapportReady&&endDate&&<span style={sub}>Disponible à partir du {displayDate(endDate)}</span>}
+                  {rapportReady&&!rapportDate&&<span style={sub}>Prêt à être exporté</span>}
+                  {rapportDate&&<span style={{ ...sub, color:"#22c55e" }}>Généré le {displayDate(rapportDate)}</span>}
+                </button>
+              </div>
+            );
+          })()}
         </div>
       </div>
       {showPaste&&<PasteModal onApply={handlePasteApply} onClose={()=>setShowPaste(false)} existingProducts={form.products} opCurrency={form.currency||"EUR"} />}
-      {confirmLeave&&<ConfirmModal message="Vous avez des modifications non enregistrées.
-Voulez-vous les enregistrer avant de quitter ?" confirmLabel="Enregistrer" cancelLabel="Abandonner" onConfirm={()=>{if(valid)onSave({...form,id:form.id||genId(),totalDu:totalHT||null});onClose();}} onCancel={()=>{setConfirmLeave(false);onClose();}} />}
+      {confirmLeave&&<ConfirmModal message={"L'opération est incomplète, elle ne peut pas être enregistrée.\nIl faut un ID (LDLC ou Partenaire), une marque, les dates, au moins une enseigne et au moins un produit avec une référence.\n\nQuitter sans enregistrer ?"} confirmLabel="Continuer la saisie" cancelLabel="Quitter sans enregistrer" onConfirm={()=>setConfirmLeave(false)} onCancel={()=>{setConfirmLeave(false);onClose();}} />}
       {rapportReconfirm&&<ConfirmModal message={`Le rapport a déjà été généré le ${displayDate(form.rapportDate)}.
 Voulez-vous l'exporter à nouveau ?`} onConfirm={()=>{ exportPdf({...form}); set("rapportDate",today()); setRapportReconfirm(false); }} onCancel={()=>setRapportReconfirm(false)} />}
     </>
@@ -1725,8 +1669,9 @@ function App() {
   // Enregistre sans fermer la fenêtre d'édition (ex. avant l'envoi à Claude)
   const persistOp=op=>{
     const toSave={...op, id:op.id||genId(), createdBy:op.createdBy||currentUser?.id, acheteur:op.acheteur||currentUser?.name||""};
-    const idx=ops.findIndex(o=>o.id===toSave.id);
-    persist(idx>=0?ops.map((o,i)=>i===idx?toSave:o):[...ops,toSave]);
+    const cur=opsRef.current;
+    const idx=cur.findIndex(o=>o.id===toSave.id);
+    persist(idx>=0?cur.map((o,i)=>i===idx?toSave:o):[...cur,toSave]);
   };
   const doDelete=()=>{ persist(ops.filter(o=>o.id!==confirmDelete)); setConfirmDelete(null); };
   const handleLogout=()=>{ session.set(null); setCurrentUser(null); };

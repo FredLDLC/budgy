@@ -2,6 +2,13 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.15.0
+- Édition d'opération : boutons « Annuler » et « Sauvegarder les données » supprimés. Sauvegarde automatique 1,5 s après chaque modification (dès que l'opération est complète), et à la fermeture : croix, clic en dehors, Échap, fermeture de l'onglet ou du navigateur. Si l'opération est incomplète, Budgy propose de continuer la saisie ou de quitter sans enregistrer
+- Colonne « Prix barré » par produit (case cochée par défaut), à droite du prix promo TTC, et bouton « ☑️ Activer/désactiver les prix barrés » aligné à droite sous le tableau. Le script back-office applique le prix barré produit par produit
+- Fenêtre « Programmer dans le backoffice » supprimée : le bouton « 🖥️ Programmer dans le backoffice (Claude) » contrôle les produits (confirmation si certains seront ignorés), enregistre et ouvre Claude directement
+- Bouton Programmer en bleu tant que l'opération n'a jamais été programmée, grisé ensuite avec « Programmé le jj/mm/aaaa » dans le bouton ; bouton « Exporter le rapport » à sa droite, avec son statut dans le bouton (« Disponible à partir du… », « Prêt à être exporté », « Généré le… »)
+- La demande à Claude commence par le titre de l'opération (ex. « Opération Nedis test ») et demande de l'utiliser comme titre de conversation
+
 ## v1.14.4
 - Programmation back-office plus rapide : Claude n'a plus que 2 actions (ouvrir un onglet, exécuter le script)
 - Point de départ : une page gestionweb quasi vide (produit_promo.asp?panorama=1, ~65 ms) au lieu de la fiche produit complète
