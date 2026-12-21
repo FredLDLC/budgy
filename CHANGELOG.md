@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.14.1
+- Programmation back-office : vérification après création plus fiable. Le script ne compte plus les lignes de la liste ; il cherche la promo exacte (dates, prix, enseignes) et relit la liste jusqu'à 6 fois, à 1,5 s d'intervalle. En cas d'échec, le compte-rendu indique ce qui a été lu en tête de liste
+
 ## v1.14.0
 - Programmation back-office : Claude n'interprète plus une procédure pas à pas. Budgy génère un script prêt à l'emploi que Claude exécute en un seul appel dans un onglet gestionweb : création des promos par la même requête que le formulaire « Ajouter une promotion », puis vérification dans la liste
 - Contrôle préalable de toutes les lignes avant toute création : réf inconnue, financement > 50 % du prix promo TTC (bloqué par le back-office), promo existante qui chevauche la période sur au moins une des enseignes. Au moindre problème, rien n'est créé et le processus est interrompu
