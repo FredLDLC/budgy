@@ -2,6 +2,11 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.16.2
+- Corbeilles de suppression d'opération (liste et fenêtre d'édition) : icône rouge seule, sans fond ni bordure
+- Page principale : version de Budgy et date du dernier push affichées en petit tout en bas (ex. « Budgy v1.16.2 (21/12/2026 14:39) »)
+- Sous-titre « Gestion des budgets promotionnels » au lieu de « Suivi des budgets promotionnels » (connexion, page principale, export PDF)
+
 ## v1.16.1
 - Liste des produits : colonne 🌍 à droite de la désignation, qui ouvre l'article sur LDLC.com dans un nouvel onglet (recherche par Ref LDLC si renseignée, sinon par Ref partenaire ; sinon message « Une référence partenaire ou LDLC est requise »)
 
