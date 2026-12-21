@@ -2,6 +2,13 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.12.0
+- Édition d'opération : le bouton "Créer l'opération" / "Enregistrer" devient "✔️ Sauvegarder les données"
+- Nouveau bouton "🚀 Programmer dans le backoffice" : ouvre une fenêtre qui récapitule enseignes, période et case "Prix barré", contrôle chaque produit (Ref LDLC au format AR + 12 chiffres, prix promo TTC) et copie les instructions à coller dans Claude (extension Claude in Chrome) pour créer les promos dans Gestion prix du back-office
+- Bouton "✅ Marquer comme programmé" : enregistre la date (champ `backofficeDate`) et affiche "Programmé dans le backoffice — fait le jj/mm/aaaa"
+- Liste des produits : nouvelle colonne "Prix promo TTC" (champ `prixPromo`), aussi prise en charge par "Importer des données"
+- Nouveau champ d'opération `prixBarre` (par défaut coché)
+
 ## v1.11.2
 - Édition d'opération, section Enseignes : la case "tout cocher" est renommée "Groupe LDLC" (au lieu de "Tous les statuts")
 
