@@ -874,8 +874,8 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.21.2";
-const BUDGY_DATE = "28/12/2026 16:00"; // date et heure du push sur GitHub, mise à jour à chaque version
+const BUDGY_VERSION = "1.21.3";
+const BUDGY_DATE = "28/12/2026 16:03"; // date et heure du push sur GitHub, mise à jour à chaque version
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -1296,17 +1296,17 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     { key:"budget",      label:`Budget HT (${sigle})`,  w:isNonEur?103:98, type:"number" },
     { key:"_ttc",        label:`Budget TTC (${sigle})`, w:isNonEur?111:106, readOnly:true },
     ...(isNonEur?[{ key:"_hteur",  label:"Budget HT (€)",  w:96, readOnly:true },{ key:"_ttceur", label:"Budget TTC (€)", w:104, readOnly:true }]:[]),
-    { key:"prixPromo",   label:"Prix promo TTC",  w:95, type:"number" },
+    { key:"prixPromo",   label:"Prix promo TTC (€)", w:117, type:"number" },
     { key:"prixBarre",   label:"Prix barré",      w:66, check:true },
     { key:"_marge",      label:"Marge",           w:74 },
     { key:"qty",         label:"Ventes",          w:60, type:"number" },
-    { key:"_totalht",    label:"Total HT",        w:80, readOnly:true },
+    { key:"_totalht",    label:`Total HT (${sigle})`, w:isNonEur?98:92, readOnly:true },
   ];
 
   return (
     <>
       <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.87)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:1000, padding:14 }} onClick={e=>{if(e.target===e.currentTarget)tryClose();}}>
-        <div style={{ background:"#000", border:"1px solid rgba(255,255,255,0.1)", borderRadius:18, width:"100%", maxWidth:"75vw", maxHeight:"96vh", overflowY:"auto", padding:32 }}>
+        <div style={{ background:"#000", border:"1px solid rgba(255,255,255,0.1)", borderRadius:18, width:"100%", maxWidth:isNonEur?"92vw":"75vw", maxHeight:"96vh", overflowY:"auto", padding:32 }}>
           <div style={{ display:"flex", justifyContent:"space-between", alignItems:"center", marginBottom:22 }}>
             <div style={{ display:"flex", alignItems:"center", gap:14, flex:1 }}>
               <h2 style={{ margin:0, color:"#f1f5f9", fontSize:21, fontWeight:800 }}>{isNew?"Nouvelle opération":`Opération ${[form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ")}`}</h2>
@@ -1447,7 +1447,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
           <div style={{ background:"rgba(255,255,255,0.02)", border:"1px solid rgba(255,255,255,0.08)", borderRadius:12, padding:18, marginBottom:18 }}>
             <div style={{ color:"#e2e8f0", fontWeight:700, fontSize:15, marginBottom:12 }}>Liste des produits</div>
             <div style={{ overflowX:"auto", maxHeight:360, overflowY:"auto", width:"100%" }}>
-              <table style={{ borderCollapse:"collapse", tableLayout:"fixed", fontSize:13, width:"100%" }}>
+              <table style={{ borderCollapse:"collapse", tableLayout:"fixed", fontSize:13, width:"100%", minWidth:COLS.reduce((s,c)=>s+(c.w||170),36) }}>
                 <thead style={{ position:"sticky", top:0, background:"#000", zIndex:1 }}>
                   <tr style={{ borderBottom:"1px solid rgba(255,255,255,0.12)" }}>
                     {COLS.map(c=>(

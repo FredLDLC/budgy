@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.21.3
+- Titres « Prix promo TTC (€) » et « Total HT » avec la devise de l'opération
+- La colonne « Désignation » reste lisible ; fenêtre d'édition plus large pour les opérations en devise
+
 ## v1.21.2
 - La devise est indiquée dans les titres « Budget HT » et « Budget TTC » ; colonnes élargies (« Ventes » réduite)
 
