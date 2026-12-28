@@ -2,6 +2,12 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.19.0
+- Sécurité : la base vérifie elle-même l'identité ; sans compte approuvé, rien n'est lisible ni modifiable (scripts dans `supabase/`)
+- Connexion par e-mail (ou ADMIN) avec le mot de passe habituel ; une reconnexion est nécessaire une fois
+- Bandeau d'alerte si un enregistrement échoue
+- Attention : revenir à une version antérieure demande aussi d'exécuter `supabase/retour-arriere.sql`
+
 ## v1.18.0
 - Fenêtre d'édition : nouvelle colonne « Prix d'achat HT », à gauche de « Budget HT » (absente du rapport PDF)
 - Nouveau bouton « 💶 Prix d'achat » : Claude lit la colonne HA du catalogue Webby (par la réf LDLC, sinon la réf partenaire) pour les produits sans prix d'achat
