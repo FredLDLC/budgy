@@ -880,8 +880,8 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.16.4";
-const BUDGY_DATE = "28/12/2026 12:38"; // date et heure du push sur GitHub, mise à jour à chaque version
+const BUDGY_VERSION = "1.16.5";
+const BUDGY_DATE = "28/12/2026 12:41"; // date et heure du push sur GitHub, mise à jour à chaque version
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -1175,11 +1175,22 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     } catch {}
     return true;
   };
+  // Les liens claude:// ouvrent l'application Claude pour Windows. Sans elle, Chrome les ignore sans rien dire :
+  // si la page ne perd pas le focus après le clic, on affiche une aide. Les instructions sont toujours copiées.
   const ouvrirClaude = async (q) => {
+    const complet = q;
     const tooLong = q.length > 13500;
-    if (tooLong) { await copyText(q); q = q.split("\n")[0] + "\nLes instructions Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n"; }
+    await copyText(complet);
+    if (tooLong) q = q.split("\n")[0] + "\nLes instructions Budgy sont dans mon presse-papiers : je les colle juste en dessous.\n\n";
+    let parti = false;
+    const onBlur = () => { parti = true; };
+    window.addEventListener("blur", onBlur);
     window.location.href = "claude://claude.ai/new?q=" + encodeURIComponent(q);
     if (tooLong) setAlertMsg("Claude s'ouvre sur une nouvelle conversation. L'opération étant longue, les instructions sont dans le presse-papiers : collez-les (Ctrl+V) puis envoyez.");
+    setTimeout(() => {
+      window.removeEventListener("blur", onBlur);
+      if (!parti) setAlertMsg("Claude ne s'est pas ouvert ?\nL'application Claude pour Windows doit être installée sur ce PC (claude.ai/download), avec votre compte connecté. Lancez-la une fois, puis recommencez.\nSi Chrome demande l'autorisation d'ouvrir Claude, acceptez.\nLes instructions sont aussi copiées dans le presse-papiers.");
+    }, 3000);
   };
   // 🌍 Ouvre l'article sur LDLC.com : recherche par Ref LDLC (redirige vers la fiche), sinon par Ref partenaire.
   const voirSurLdlc = p => {
@@ -1574,7 +1585,7 @@ function AlertModal({ message, onClose }) {
   return (
     <div style={{ position:"fixed", inset:0, background:"rgba(0,0,0,0.85)", display:"flex", alignItems:"center", justifyContent:"center", zIndex:9000, padding:16 }}>
       <div style={{ background:"#0f172a", border:"1px solid rgba(255,255,255,0.15)", borderRadius:14, padding:28, maxWidth:420, width:"100%", textAlign:"center" }}>
-        <div style={{ color:"#f1f5f9", fontSize:15, marginBottom:22, lineHeight:1.6 }}>{message}</div>
+        <div style={{ color:"#f1f5f9", fontSize:15, marginBottom:22, lineHeight:1.6, whiteSpace:"pre-line" }}>{message}</div>
         <button onClick={onClose} style={{ ...btnP, padding:"9px 28px" }}>OK</button>
       </div>
     </div>

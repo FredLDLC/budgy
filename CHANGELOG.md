@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.16.5
+- « Chercher les AR » et « Programmer » : si Claude ne s'ouvre pas (application Windows absente), un message l'explique au lieu de ne rien faire ; les instructions sont toujours copiées dans le presse-papiers
+
 ## v1.16.4
 - Correction : « Chercher les AR » et « Programmer » indiquaient à tort que l'extension Claude in Chrome n'était pas installée (fichiers renommés par l'extension 1.0.124). Si la détection échoue, on peut désormais cliquer sur « Continuer » ; le choix est mémorisé dans le navigateur
 
