@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.20.1
+- Programmation back-office : la case Materiel.net est désormais cochée (auparavant le site était ignoré)
+
 ## v1.20.0
 - Bouton unique « Chercher codes AR + prix d'achat » : catalogue Webby, puis LDLC.com pour les réf LDLC absentes du catalogue (une seule demande à Claude)
 - « Importer des données » devient « Charger plusieurs lignes »
