@@ -584,16 +584,29 @@ function PasteModal({ onApply, onClose, existingProducts, opCurrency="EUR" }) {
     { key:"qty", label:"Ventes (quantité)" },
   ];
 
+  // Note d'un titre de colonne pour « Prix promo TTC » : 0 = ce n'est pas lui, plus c'est haut plus c'est sûr
+  const promoScore = hl => {
+    if (/budget|financ|particip|aide|montant|total|ref|code|date|debut|\bfin\b|qte|qty|quant|vendu|ventes|stock|marge|%|\bht\b/.test(hl)) return 0;
+    if (/promo|prix remise|prix solde|nouveau prix/.test(hl)) return 3;
+    if (/barre|ancien|public|normal|catalogue/.test(hl)) return 0;
+    if (/prix de vente|pv ttc|prix final/.test(hl)) return 2;
+    return /ttc|pvc/.test(hl) ? 1 : 0;
+  };
   const autoDetect = (hdrs) => {
     const a={};
-    hdrs.forEach(h=>{ const hl=h.toLowerCase();
+    // Sans accents ni espaces insécables ou doubles (fréquents dans Excel et Outlook)
+    const clean = hdrs.map(h=>norm(h).replace(/\s+/g," ").trim());
+    let best=0;
+    clean.forEach((hl,i)=>{ const sc=promoScore(hl); if(sc>best){ best=sc; a.prixPromo=hdrs[i]; } });
+    const isBudget = (h,hl) => h!==a.prixPromo && !/ttc|pvc|prix.*promo|promo.*prix|barre|ancien|public|normal|catalogue|conseille/.test(hl);
+    const iBudget = clean.findIndex((hl,i)=>isBudget(hdrs[i],hl)&&/budget|financ/.test(hl));
+    const iAutre = clean.findIndex((hl,i)=>isBudget(hdrs[i],hl)&&/montant|prix|amount/.test(hl));
+    if (iBudget>=0) a.budget=hdrs[iBudget]; else if (iAutre>=0) a.budget=hdrs[iAutre];
+    hdrs.forEach((h,i)=>{ const hl=clean[i];
       if (!a.sku&&(hl.includes("sku")||hl.includes("part")||hl.includes("code")||hl.includes("partenaire")||(hl.includes("ref")&&!hl.includes("ldlc")))) a.sku=h;
       if (!a.refLdlc&&hl.includes("ldlc")) a.refLdlc=h;
       if (!a.designation&&(hl.includes("desig")||hl.includes("nom")||hl.includes("model")||hl.includes("produit")||hl.includes("libel"))) a.designation=h;
-      const isPrixPromo = !hl.includes("budget")&&(hl.includes("ttc")||hl.includes("pvc")||hl.includes("prix promo")||hl.includes("prix de vente")||hl.includes("prix remis"));
-      if (!a.prixPromo&&isPrixPromo) a.prixPromo=h;
-      if (!a.budget&&!isPrixPromo&&(hl.includes("budget")||hl.includes("montant")||hl.includes("prix")||hl.includes("amount")||hl.includes("financ"))) a.budget=h;
-      if (!a.qty&&(hl.includes("qté")||hl.includes("qty")||hl.includes("quant")||hl.includes("vente")||hl.includes("sold")||hl.includes("vendu"))) a.qty=h;
+      if (!a.qty&&/qte|qty|quant|vente|sold|vendu/.test(hl)&&!/prix|ttc|pvc|budget|montant/.test(hl)) a.qty=h;
     });
     return a;
   };
@@ -867,8 +880,8 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.16.2";
-const BUDGY_DATE = "21/12/2026 15:00"; // date et heure du push sur GitHub, mise à jour à chaque version
+const BUDGY_VERSION = "1.16.3";
+const BUDGY_DATE = "28/12/2026 12:22"; // date et heure du push sur GitHub, mise à jour à chaque version
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).

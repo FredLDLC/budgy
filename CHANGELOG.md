@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.16.3
+- Import des données : meilleure reconnaissance automatique de la colonne « Prix promo TTC » (« Promo » seul, accents et espaces insécables, priorité au prix promo sur le prix public) ; une colonne « Prix de vente » n'est plus prise pour les ventes
+
 ## v1.16.2
 - Corbeilles de suppression d'opération (liste et fenêtre d'édition) : icône rouge seule, sans fond ni bordure
 - Page principale : version de Budgy et date du dernier push affichées en petit tout en bas (ex. « Budgy v1.16.2 (21/12/2026 14:39) »)
