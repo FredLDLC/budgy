@@ -2,6 +2,12 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.17.0
+- « Chercher les AR » : les références contenant « / » (Apple, écrans Philips…) sont enfin trouvées
+- « Chercher les AR » : seuls les produits neufs sont retenus (état lu sur la fiche) ; à plusieurs résultats, on garde celui qui a exactement la référence ; en cas de doute ou sans résultat, la référence est exclue et listée dans le rapport
+- Bouton 🌍 : même correction pour les références contenant « / »
+- « Programmer » : la demande envoyée à Claude indique que la création est déjà confirmée
+
 ## v1.16.5
 - « Chercher les AR » et « Programmer » : si Claude ne s'ouvre pas (application Windows absente), un message l'explique au lieu de ne rien faire ; les instructions sont toujours copiées dans le presse-papiers
 
