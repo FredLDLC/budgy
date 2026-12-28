@@ -880,8 +880,8 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.17.0";
-const BUDGY_DATE = "28/12/2026 12:59"; // date et heure du push sur GitHub, mise à jour à chaque version
+const BUDGY_VERSION = "1.18.0";
+const BUDGY_DATE = "28/12/2026 13:16"; // date et heure du push sur GitHub, mise à jour à chaque version
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -987,6 +987,35 @@ function buildArPrompt(form, skus) {
   ].join("\n");
 }
 
+// Script exécuté par Claude in Chrome dans un onglet du catalogue Webby : lit le prix d'achat (colonne HA) de chaque réf,
+// par la réf LDLC si elle est connue, sinon par la réf partenaire.
+const HA_SCRIPT = "await (async()=>{\nconst C=__CFG__;\nconst out={script:'Budgy '+C.version,statut:'',lignes:[],budgyUrl:''};\nconst norm=s=>String(s||'').toUpperCase().replace(/[^A-Z0-9]/g,'');\nconst api=async u=>{const r=await fetch(u,{credentials:'same-origin',cache:'no-store'});if(r.status===401||r.status===403||!/json/i.test(r.headers.get('content-type')||''))throw new Error('CONNEXION');if(!r.ok)throw new Error('le catalogue a répondu HTTP '+r.status);return r.json();};\ntry{await api('/api/me');}catch(e){out.statut=e.message==='CONNEXION'?'connexion':'erreur';out.message=out.statut==='connexion'?'Connexion au catalogue requise.':e.message;return out;}\n// Panneau de suivi en direct dans l'onglet du catalogue\nconst el=(t,css,txt)=>{const e=document.createElement(t);if(css)e.style.cssText=css;if(txt!=null)e.textContent=txt;return e;};\ndocument.getElementById('budgy-live')?.remove();\nconst P=el('div','position:fixed;inset:0;z-index:2147483000;overflow:auto;background:#f1f5f9;font:14px Segoe UI,Arial,sans-serif;color:#0f172a;display:flex;flex-direction:column;gap:10px;padding:16px;box-sizing:border-box');P.id='budgy-live';\nP.appendChild(el('div','font-size:18px;font-weight:700','💶 Budgy – Prix d\\'achat – '+(C.titre||'')));\nconst M=el('div','font-weight:600;color:#2563eb','Lecture du catalogue…');P.appendChild(M);\nconst T=el('table','border-collapse:collapse;background:#fff;width:100%;border:1px solid #cbd5e1');\nconst td='padding:5px 10px;border-bottom:1px solid #e2e8f0;text-align:left;vertical-align:top';\nconst hr=el('tr','background:#e2e8f0');['Référence','Prix d\\'achat HT','Détail'].forEach(x=>hr.appendChild(el('th',td,x)));T.appendChild(hr);P.appendChild(T);\ndocument.body.appendChild(P);\nconst found={};\nfor(const [i,ref] of C.lignes.entries()){\n  M.textContent='Lecture du catalogue : '+(i+1)+' / '+C.lignes.length+'…';\n  let ha='',why='',nom='';\n  try{\n    const estAr=/^AR\\d{12}$/.test(ref);\n    const j=await api('/api/catalogue?page=1&per_page=50&q='+encodeURIComponent(ref));\n    // Seules les correspondances exactes comptent (réf LDLC, ou réf constructeur)\n    let m=(j.items||[]).filter(p=>estAr?String(p.ID_CEPHEE).toUpperCase()===ref:norm(p.CODE_CONST)===norm(ref));\n    if(m.length>1){const neufs=m.filter(p=>!/occasion|reconditionn/i.test(p.libelle));if(neufs.length)m=neufs;}\n    const prix=[...new Set(m.filter(p=>Number(p.HA)>0).map(p=>Number(p.HA).toFixed(2)))];\n    if(!m.length)why='réf introuvable dans le catalogue';\n    else if(!prix.length)why='pas de prix d\\'achat (HA vide)';\n    else if(prix.length>1)why=m.length+' produits avec des HA différents : '+m.slice(0,3).map(p=>p.ID_CEPHEE+' '+Number(p.HA).toFixed(2)+' €').join(' / ');\n    else{ha=prix[0];nom=m[0].libelle||'';}\n  }catch(e){why=e.message==='CONNEXION'?'session du catalogue expirée':'erreur : '+e.message;}\n  const tr=el('tr',ha?'background:#dcfce7':'background:#fef3c7');\n  [ref,ha?ha+' €':'—',ha?nom:why].forEach(x=>tr.appendChild(el('td',td,x)));T.appendChild(tr);tr.scrollIntoView({block:'nearest'});\n  if(ha)found[ref]=ha;\n  out.lignes.push({ref,prix_achat_ht:ha,commentaire:ha?nom:why});\n}\nconst n=Object.keys(found).length;\nout.statut='termine';\nout.budgyUrl=n?C.budgy+'#ha-'+encodeURIComponent(C.opId)+'='+encodeURIComponent(JSON.stringify(found)):'';\nM.textContent='Terminé : '+n+' / '+C.lignes.length+' prix d\\'achat trouvé(s)'+(n?'. Retour dans Budgy dans 5 secondes…':'.');M.style.color=n?'#16a34a':'#dc2626';\nif(out.budgyUrl){out.budgy='ouverture automatique de Budgy dans cet onglet (après 5 s)';setTimeout(()=>{location.href=out.budgyUrl;},5000);}\nreturn out;\n})()";
+
+// Clé de recherche d'un produit : réf LDLC si valide, sinon réf partenaire
+const haKey = p => { const ar=(p.refLdlc||"").trim().toUpperCase(); return /^AR\d{12}$/.test(ar)?ar:(p.sku||"").trim(); };
+const haVide = p => String(p.prixAchat??"").trim()==="";
+const fillHA = (prods,map) => (prods||[]).map(p=>{ const v=haVide(p)&&map[haKey(p)]; return v?{...p, prixAchat:String(v)}:p; });
+
+function buildHaPrompt(form, refs) {
+  const name = [form.marque, form.idPartner||form.idLdlc].filter(Boolean).join(" ");
+  const titre = `Opération ${name}`;
+  const cfg = { version: BUDGY_VERSION, opId: form.id, titre, budgy: window.location.origin + window.location.pathname, lignes: refs };
+  return [
+    `${titre} – prix d'achat`,
+    `Donne à cette conversation le titre « ${titre} – prix d'achat ».`,
+    "",
+    `Relève dans le catalogue Webby, avec Claude in Chrome, le prix d'achat HT de ${refs.length} produit(s) de l'opération Budgy « ${name} ».`,
+    "Le script ci-dessous fait tout (lecture, contrôle, retour dans Budgy). Fais uniquement les actions décrites, le plus vite possible : ne lis pas la page, pas de capture, aucune vérification en plus.",
+    "",
+    "1. Ouvre un nouvel onglet sur http://sg-webby:5050/catalogue et laisse-le affiché au premier plan. Avant toute autre chose : si la page demande une connexion (identifiant et mot de passe), demande-moi de me connecter moi-même dans cet onglet et attends que je te dise que c'est fait. Ne saisis jamais mes identifiants.",
+    "2. Exécute le script tel quel avec l'outil JavaScript, en un seul appel, dans cet onglet. S'il renvoie le statut « connexion », demande-moi de me connecter, puis relance-le. Si au moins un prix est trouvé, le script ouvre lui-même Budgy pour les renseigner : n'attends pas Budgy et ne le vérifie pas.",
+    "3. Réponse finale courte : un tableau réf / prix d'achat HT / commentaire (champ « lignes », recopié mot pour mot) ; si des réf n'ont pas de prix, liste-les ensuite sous le titre « Sans prix d'achat » avec leur motif ; puis le champ « script ». Rien d'autre.",
+    "",
+    "Script :",
+    HA_SCRIPT.replace("__CFG__", JSON.stringify(cfg)),
+  ].join("\n");
+}
+
 // ─── Edition Modal ────────────────────────────────────────────────────────────
 function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose, currentUser, allUsers=[], fetchRate }) {
   const isNew = !op?.id;
@@ -1088,6 +1117,18 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     };
     window.addEventListener("budgy-ar-done", h);
     return ()=>window.removeEventListener("budgy-ar-done", h);
+  },[form.id]);
+
+  // Retour de Claude : prix d'achat lus dans le catalogue
+  useEffect(()=>{
+    const h=e=>{
+      const { opId, map } = e.detail||{};
+      if (!opId||opId!==form.id||!map) return;
+      setForm(f=>({...f, products:fillHA(f.products,map)}));
+      try { const i=JSON.parse(initialForm.current); initialForm.current=JSON.stringify({...i, products:fillHA(i.products,map)}); } catch {}
+    };
+    window.addEventListener("budgy-ha-done", h);
+    return ()=>window.removeEventListener("budgy-ha-done", h);
   },[form.id]);
 
   const handlePasteApply=(rows,currency)=>{
@@ -1213,6 +1254,19 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
     if (!(await claudeInChromeInstalle())) return setNoExt(()=>lancer);
     await lancer();
   };
+  // 💶 Prix d'achat : Claude lit la colonne HA du catalogue Webby pour les produits qui n'ont pas encore de prix d'achat.
+  const chercherHA = async () => {
+    const refs = [...new Set(form.products.filter(p=>haVide(p)&&haKey(p)).map(haKey))];
+    if (!refs.length) return setAlertMsg("Aucun prix d'achat à chercher : il faut une Ref LDLC ou partenaire et un prix d'achat vide (videz la case pour l'actualiser).");
+    if (!valid) return setAlertMsg("Complétez d'abord l'opération (ID, marque, dates, enseigne) : elle doit être enregistrée pour recevoir les prix d'achat.");
+    if (!(await versionAJour("Prix d'achat"))) return;
+    const lancer = async () => {
+      const id = ensureSavedForBackoffice();
+      await ouvrirClaude(buildHaPrompt({ ...form, id }, refs));
+    };
+    if (!(await claudeInChromeInstalle())) return setNoExt(()=>lancer);
+    await lancer();
+  };
   const programmer = async (force) => {
     if (!valid) return;
     const lines = checkBackofficeLines(form);
@@ -1241,10 +1295,11 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
 
   const isNonEur = form.currency!=="EUR";
   const COLS=[
-    { key:"sku",         label:"Ref partenaire", w:150 },
-    { key:"refLdlc",     label:"Ref LDLC",       w:150 },
+    { key:"sku",         label:"Ref partenaire", w:130 },
+    { key:"refLdlc",     label:"Ref LDLC",       w:130 },
     { key:"designation", label:"Désignation",     w:null },
     { key:"_web",        label:"",                w:40 },
+    { key:"prixAchat",   label:isNonEur?"Prix d'achat HT (€)":"Prix d'achat HT", w:isNonEur?125:105, type:"number" },
     { key:"budget",      label:"Budget HT",       w:80, type:"number" },
     { key:"_ttc",        label:"Budget TTC",      w:80, readOnly:true },
     ...(isNonEur?[{ key:"_hteur",  label:"Budget HT (€)",  w:90, readOnly:true },{ key:"_ttceur", label:"Budget TTC (€)", w:90, readOnly:true }]:[]),
@@ -1439,7 +1494,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
                           ):(
                             <input type={c.type||"text"} min={c.key==="qty"?"0":undefined}
                               value={p[c.key]||""}
-                              onChange={e=>{ let v=e.target.value; if((c.key==="qty"||c.key==="budget"||c.key==="prixPromo")&&v!==""&&parseFloat(v)<0)v="0"; changeProd(i,c.key,v); }}
+                              onChange={e=>{ let v=e.target.value; if((c.key==="qty"||c.key==="budget"||c.key==="prixPromo"||c.key==="prixAchat")&&v!==""&&parseFloat(v)<0)v="0"; changeProd(i,c.key,v); }}
                               onBlur={e=>checkDupRef(i,c.key,e.target.value)}
                               placeholder={c.key==="qty"?"0":""}
                               style={{ ...inp, fontSize:12, padding:"6px 7px", width:"100%", boxSizing:"border-box" }}
@@ -1463,7 +1518,8 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
             <div style={{ display:"flex", gap:10, marginTop:10 }}>
               <button onClick={addRow} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>✏️ Ajouter une ligne</button>
               <button onClick={()=>setShowPaste(true)} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>📥 Importer des données</button>
-              <button onClick={chercherAR} disabled={!form.products.length} title="Claude cherche sur LDLC.com la Ref LDLC des produits à partir de leur Ref partenaire (résultat unique uniquement)" style={{ ...btnG, fontSize:14, padding:"9px 20px", opacity:form.products.length?1:0.4 }}>🔎 Chercher les AR</button>
+              <button onClick={chercherAR} disabled={!form.products.length} title="Claude cherche sur LDLC.com la Ref LDLC des produits à partir de leur Ref partenaire (produits neufs uniquement)" style={{ ...btnG, fontSize:14, padding:"9px 20px", opacity:form.products.length?1:0.4 }}>🔎 Chercher les AR</button>
+              <button onClick={chercherHA} disabled={!form.products.length} title="Claude lit dans le catalogue Webby (colonne HA) le prix d'achat HT des produits qui n'en ont pas" style={{ ...btnG, fontSize:14, padding:"9px 20px", opacity:form.products.length?1:0.4 }}>💶 Prix d'achat</button>
               <button onClick={copyLdlcRefs} style={{ ...btnG, fontSize:14, padding:"9px 20px" }}>{refsCopied?"✓ Refs copiées":"📑 Copier les refs LDLC"}</button>
               <button onClick={toggleAllBarre} disabled={!form.products.length} style={{ ...btnG, fontSize:14, padding:"9px 20px", marginLeft:"auto", opacity:form.products.length?1:0.4 }}>🏷️ Activer/désactiver les prix barrés</button>
             </div>
@@ -1755,16 +1811,17 @@ function App() {
     return op;
   };
   const boHash = useRef((window.location.hash.match(/^#programme-(.+)$/)||[])[1]||null);
-  // Retour de la recherche des AR : budgy…#ar-<id>=<{refPartenaire:AR}>
-  const arHash = useRef((()=>{ const m=window.location.hash.match(/^#ar-([^=]+)=(.+)$/); if (!m) return null; try { return { opId:decodeURIComponent(m[1]), map:JSON.parse(decodeURIComponent(m[2])) }; } catch { return null; } })());
+  // Retour de Claude : budgy…#ar-<id>=<{refPartenaire:AR}> ou #ha-<id>=<{ref:prix d'achat}>
+  const arHash = useRef((()=>{ const m=window.location.hash.match(/^#(ar|ha)-([^=]+)=(.+)$/); if (!m) return null; try { return { kind:m[1], opId:decodeURIComponent(m[2]), map:JSON.parse(decodeURIComponent(m[3])) }; } catch { return null; } })());
   const boReturnTab = useRef(!!boHash.current||!!arHash.current);
-  const applyArDone=(opId,map)=>{
+  const applyArDone=(kind,opId,map)=>{
     const op=opsRef.current.find(o=>o.id===opId);
     if (!op) return null;
     let n=0;
-    const products=(op.products||[]).map(p=>{ const ar=!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]; if (ar) { n++; return {...p, refLdlc:ar}; } return p; });
+    const products=kind==="ha" ? fillHA(op.products,map) : (op.products||[]).map(p=>{ const ar=!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]; return ar?{...p, refLdlc:ar}:p; });
+    products.forEach((p,i)=>{ if (p!==op.products[i]) n++; });
     if (n) persist(opsRef.current.map(o=>o.id===opId?{...o, products}:o));
-    window.dispatchEvent(new CustomEvent("budgy-ar-done", { detail:{ opId, map } }));
+    window.dispatchEvent(new CustomEvent(`budgy-${kind}-done`, { detail:{ opId, map } }));
     return { op, n };
   };
   useEffect(()=>{
@@ -1774,15 +1831,15 @@ function App() {
     history.replaceState(null,"",window.location.pathname+window.location.search);
     const opName=o=>[o?.marque, o?.idPartner||o?.idLdlc].filter(Boolean).join(" ")||a.opId;
     let acked=null, ch=null;
-    try { ch=new BroadcastChannel("budgy"); ch.onmessage=e=>{ if (e.data?.type==="ar_ack"&&e.data.opId===a.opId) acked=e.data.n; }; ch.postMessage({ type:"ar_done", opId:a.opId, map:a.map }); } catch {}
+    try { ch=new BroadcastChannel("budgy"); ch.onmessage=e=>{ if (e.data?.type===a.kind+"_ack"&&e.data.opId===a.opId) acked=e.data.n; }; ch.postMessage({ type:a.kind+"_done", opId:a.opId, map:a.map }); } catch {}
     setTimeout(()=>{
       if (ch) ch.close();
       let r;
-      if (acked==null) r=applyArDone(a.opId,a.map);
+      if (acked==null) r=applyArDone(a.kind,a.opId,a.map);
       const op=opsRef.current.find(o=>o.id===a.opId);
-      if (!op) { setBoBanner({ ok:false, text:`Opération ${a.opId} introuvable dans Budgy : réf LDLC non enregistrées.` }); return; }
+      if (!op) { setBoBanner({ ok:false, text:`Opération ${a.opId} introuvable dans Budgy : ${a.kind==="ha"?"prix d'achat non enregistrés":"réf LDLC non enregistrées"}.` }); return; }
       const n=acked!=null?acked:(r?.n||0);
-      setBoBanner({ ok:true, text:`${n} réf LDLC renseignée${n>1?"s":""} dans l'opération ${opName(op)}.${acked!=null?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
+      setBoBanner({ ok:true, text:`${n} ${a.kind==="ha"?`prix d'achat renseigné${n>1?"s":""}`:`réf LDLC renseignée${n>1?"s":""}`} dans l'opération ${opName(op)}.${acked!=null?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
     }, 1200);
   },[loading]);
   useEffect(()=>{
@@ -1790,7 +1847,7 @@ function App() {
     ch.onmessage=e=>{
       const m=e.data||{};
       if (m.type==="bo_done" && !boReturnTab.current) { const op=applyBoDone(m.opId); if (op) ch.postMessage({ type:"bo_ack", opId:m.opId }); }
-      if (m.type==="ar_done" && !boReturnTab.current && m.map) { const r=applyArDone(m.opId, m.map); if (r) ch.postMessage({ type:"ar_ack", opId:m.opId, n:r.n }); }
+      if ((m.type==="ar_done"||m.type==="ha_done") && !boReturnTab.current && m.map) { const kind=m.type.slice(0,2), r=applyArDone(kind, m.opId, m.map); if (r) ch.postMessage({ type:kind+"_ack", opId:m.opId, n:r.n }); }
     };
     return ()=>ch.close();
   },[]);

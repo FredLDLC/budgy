@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.18.0
+- Fenêtre d'édition : nouvelle colonne « Prix d'achat HT », à gauche de « Budget HT » (absente du rapport PDF)
+- Nouveau bouton « 💶 Prix d'achat » : Claude lit la colonne HA du catalogue Webby (par la réf LDLC, sinon la réf partenaire) pour les produits sans prix d'achat
+
 ## v1.17.0
 - « Chercher les AR » : les références contenant « / » (Apple, écrans Philips…) sont enfin trouvées
 - « Chercher les AR » : seuls les produits neufs sont retenus (état lu sur la fiche) ; à plusieurs résultats, on garde celui qui a exactement la référence ; en cas de doute ou sans résultat, la référence est exclue et listée dans le rapport
