@@ -23,67 +23,79 @@
 const SUPA_URL = "https://uzqaaorxwjacjntgfqce.supabase.co";
 const SUPA_KEY = "sb_publishable_rZFv-AqECsu5QuOwkK9q_w_baFbRZbE";
 
-async function supaGet(table, id) {
-  const r = await fetch(`${SUPA_URL}/rest/v1/${table}?id=eq.${encodeURIComponent(id)}&select=data`, {
-    headers: { "apikey": SUPA_KEY, "Authorization": "Bearer "+SUPA_KEY }
-  });
-  const rows = await r.json();
-  return rows?.[0]?.data ?? null;
+const ADMIN_EMAIL = "budgy-admin@ldlc.com"; // identifiant technique du compte « ADMIN »
+const AUTH_KEY = "budgy_auth_v2";
+// Jetons de connexion, propres à cet appareil
+const auth = {
+  get: () => { try { const v = localStorage.getItem(AUTH_KEY); return v ? JSON.parse(v) : null; } catch { return null; } },
+  set: (v) => { try { if(v===null) localStorage.removeItem(AUTH_KEY); else localStorage.setItem(AUTH_KEY, JSON.stringify(v)); } catch {} }
+};
+const keepSession = j => auth.set({ access_token:j.access_token, refresh_token:j.refresh_token, expires_at:Math.floor(Date.now()/1000)+j.expires_in });
+async function readJson(r) {
+  const txt = await r.text(); let j = null;
+  try { j = txt ? JSON.parse(txt) : null; } catch {}
+  if (!r.ok) { const e = new Error(j?.msg||j?.error_description||j?.message||("Erreur HTTP "+r.status)); e.status = r.status; e.code = j?.error_code||j?.code; throw e; }
+  return j;
 }
-async function supaSet(table, id, value) {
-  await fetch(`${SUPA_URL}/rest/v1/${table}`, {
+async function authCall(path, body, token, method="POST") {
+  return readJson(await fetch(`${SUPA_URL}/auth/v1/${path}`, { method, headers:{ "apikey":SUPA_KEY, "Content-Type":"application/json", ...(token?{ "Authorization":"Bearer "+token }:{}) }, body:body?JSON.stringify(body):undefined }));
+}
+const tokenValid = s => s && s.expires_at - Date.now()/1000 > 60;
+async function accessToken() {
+  const s = auth.get(); if (!s) return null;
+  if (tokenValid(s)) return s.access_token;
+  const refresh = async () => {
+    const cur = auth.get(); if (!cur) return null;
+    if (tokenValid(cur)) return cur.access_token; // déjà renouvelé par un autre onglet
+    try { const j = await authCall("token?grant_type=refresh_token", { refresh_token:cur.refresh_token }); keepSession(j); return j.access_token; }
+    catch(e) { if (e.status>=400&&e.status<500&&e.status!==429) { auth.set(null); window.dispatchEvent(new Event("budgy-session-expired")); } throw e; }
+  };
+  return navigator.locks ? navigator.locks.request("budgy-auth", refresh) : refresh();
+}
+async function rest(path, opts={}) {
+  const token = await accessToken();
+  return readJson(await fetch(`${SUPA_URL}/rest/v1/${path}`, { ...opts, headers:{ "apikey":SUPA_KEY, "Authorization":"Bearer "+(token||SUPA_KEY), "Content-Type":"application/json", ...(opts.headers||{}) } }));
+}
+const rpc = (fn, args={}) => rest("rpc/"+fn, { method:"POST", body:JSON.stringify(args) });
+async function signIn(email, password) { keepSession(await authCall("token?grant_type=password", { email, password })); }
+async function signUp(email, password) {
+  const j = await authCall("signup", { email, password });
+  if (!j?.access_token) throw new Error("Création de l'accès impossible : contactez l'admin.");
+  keepSession(j);
+}
+async function signOut() {
+  const s = auth.get(); auth.set(null);
+  if (s) { try { await authCall("logout?scope=local", null, s.access_token); } catch {} }
+}
+const dejaInscrit = e => e.code==="user_already_exists" || /already registered/i.test(e.message);
+
+async function supaSet(table, row) {
+  await rest(table, {
     method: "POST",
-    headers: { "apikey": SUPA_KEY, "Authorization": "Bearer "+SUPA_KEY, "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates" },
-    body: JSON.stringify({ id, data: value }),
-    keepalive: JSON.stringify(value).length < 60000
-  });
-}
-async function supaGetPhoto(userId) {
-  const r = await fetch(`${SUPA_URL}/rest/v1/budgy_photos?user_id=eq.${encodeURIComponent(userId)}&select=photo`, {
-    headers: { "apikey": SUPA_KEY, "Authorization": "Bearer "+SUPA_KEY }
-  });
-  const rows = await r.json();
-  return rows?.[0]?.photo ?? null;
-}
-async function supaSetPhoto(userId, photo) {
-  await fetch(`${SUPA_URL}/rest/v1/budgy_photos`, {
-    method: "POST",
-    headers: { "apikey": SUPA_KEY, "Authorization": "Bearer "+SUPA_KEY, "Content-Type": "application/json", "Prefer": "resolution=merge-duplicates" },
-    body: JSON.stringify({ user_id: userId, photo })
+    headers: { "Prefer": "resolution=merge-duplicates" },
+    body: JSON.stringify(row),
+    keepalive: JSON.stringify(row).length < 60000
   });
 }
 
 const db = {
+  // Les opérations et l'annuaire lèvent une erreur en cas d'échec : une liste vide ne doit jamais écraser les données
   get: async (k) => {
-    try {
-      if (k.startsWith("budgy_photo_")) {
-        const userId = k.replace("budgy_photo_", "");
-        return await supaGetPhoto(userId);
-      }
-      const table = k === "promo_ops_v1" ? "budgy_ops" : "budgy_users";
-      const id = k === "promo_ops_v1" ? "ops" : "users";
-      return await supaGet(table, id);
-    } catch(e) { console.warn("db.get failed:", k, e); return null; }
+    if (k.startsWith("budgy_photo_")) {
+      try { return (await rest(`budgy_photos?user_id=eq.${encodeURIComponent(k.replace("budgy_photo_",""))}&select=photo`))?.[0]?.photo ?? null; }
+      catch(e) { console.warn("db.get failed:", k, e); return null; }
+    }
+    if (k === "budgy_users_v1") return await rpc("budgy_directory");
+    const rows = await rest("budgy_ops?id=eq.ops&select=data");
+    if (!rows?.length) throw new Error("Opérations inaccessibles.");
+    return rows[0].data || [];
   },
   set: async (k, v) => {
     try {
-      if (k.startsWith("budgy_photo_")) {
-        const userId = k.replace("budgy_photo_", "");
-        await supaSetPhoto(userId, v);
-        return;
-      }
-      const table = k === "promo_ops_v1" ? "budgy_ops" : "budgy_users";
-      const id = k === "promo_ops_v1" ? "ops" : "users";
-      await supaSet(table, id, v);
-    } catch(e) { console.warn("db.set failed:", k, e); }
+      if (k.startsWith("budgy_photo_")) await supaSet("budgy_photos", { user_id:k.replace("budgy_photo_",""), photo:v });
+      else await supaSet("budgy_ops", { id:"ops", data:v });
+    } catch(e) { console.warn("db.set failed:", k, e); window.dispatchEvent(new CustomEvent("budgy-save-error", { detail:e.message })); }
   },
-};
-
-
-// Session stays local (per device)
-const session = {
-  get: () => { try { const v = localStorage.getItem("budgy_session_v1"); return v ? JSON.parse(v) : null; } catch { return null; } },
-  set: (v) => { try { if(v===null) localStorage.removeItem("budgy_session_v1"); else localStorage.setItem("budgy_session_v1", JSON.stringify(v)); } catch {} }
 };
 
 // ─── Live FX rate ─────────────────────────────────────────────────────────────
@@ -272,11 +284,6 @@ const fullName = (u) => u ? [fmtPrenom(u.firstName), fmtNom(u.lastName)].filter(
 // ─── Auth ─────────────────────────────────────────────────────────────────────
 const ADMIN_ID = "__ADMIN__";
 
-async function hashPassword(pwd) {
-  const buf = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(pwd));
-  return Array.from(new Uint8Array(buf)).map(b=>b.toString(16).padStart(2,"0")).join("");
-}
-
 // ─── Login / Register Modal ───────────────────────────────────────────────────
 function AuthModal({ onLogin }) {
   const [tab, setTab] = useState("login");
@@ -287,39 +294,30 @@ function AuthModal({ onLogin }) {
   const [pwd, setPwd] = useState("");
   const [pwd2, setPwd2] = useState("");
   const [error, setError] = useState("");
+  const [info, setInfo] = useState("");
   const [pending, setPending] = useState(false);
-
-  const ADMIN_DEFAULT_PWD = "LDLC-ADMIN-2025";
 
   const handleLogin = async () => {
     if (!loginEmail.trim()||!pwd) { setError("Renseignez votre email et mot de passe."); return; }
-    setPending(true); setError("");
+    const email = loginEmail.trim().toUpperCase()==="ADMIN" ? ADMIN_EMAIL : loginEmail.trim().toLowerCase();
+    if (!email.includes("@")) { setError("Saisissez votre adresse email (ou ADMIN)."); return; }
+    setPending(true); setError(""); setInfo("");
+    const refuser = async msg => { await signOut(); setError(msg); setPending(false); };
     try {
-      const isAdmin = loginEmail.trim().toUpperCase()==="ADMIN";
-      const users = await db.get("budgy_users_v1") || [];
-      if (users.length===0||!users.find(u=>u.id===ADMIN_ID)) {
-        const adminHash = await hashPassword(ADMIN_DEFAULT_PWD);
-        const admins = users.filter(u=>u.id!==ADMIN_ID);
-        await db.set("budgy_users_v1",[...admins,{ id:ADMIN_ID, firstName:"", lastName:"Admin", name:"Admin", email:"admin", role:"admin", hash:adminHash, approved:true }]);
+      try { await signIn(email, pwd); }
+      catch(e) {
+        if (e.status!==400) throw e;
+        // Première connexion depuis la sécurisation : l'ancien mot de passe crée l'accès
+        if (!(await rpc("budgy_legacy_check", { p_email:email, p_password:pwd }))) return refuser("Email ou mot de passe incorrect.");
+        try { await signUp(email, pwd); }
+        catch(e2) { if (dejaInscrit(e2)) return refuser("Un accès existe déjà pour cet email : demandez à l'admin de redéfinir votre mot de passe."); throw e2; }
       }
-      const freshUsers = await db.get("budgy_users_v1") || [];
-      const user = isAdmin
-        ? freshUsers.find(u=>u.id===ADMIN_ID)
-        : freshUsers.find(u=>{
-          const input = loginEmail.trim().toLowerCase();
-          if ((u.email||"").toLowerCase()===input) return true;
-          if ((fullName(u)||u.name||"").toLowerCase()===input) return true;
-          return false;
-        });
-      if (!user) { setError("Email introuvable."); setPending(false); return; }
-      const hash = await hashPassword(pwd);
-      if (hash!==user.hash) { setError("Mot de passe incorrect."); setPending(false); return; }
-      if (!user.approved) { setError("Votre compte est en attente de validation par l'admin."); setPending(false); return; }
-      const displayName = fullName(user)||user.name||user.email;
-      session.set({ id:user.id, name:displayName, role:user.role });
-      onLogin({ id:user.id, name:displayName, role:user.role });
-    } catch(e) { setError("Erreur : "+e.message); }
-    setPending(false);
+      let me = await rpc("budgy_me");
+      if (!me) { await rpc("budgy_claim", { p_password:pwd }); me = await rpc("budgy_me"); }
+      if (!me) return refuser("Compte introuvable : créez un compte ou contactez l'admin.");
+      if (!me.approved) return refuser("Votre compte est en attente de validation par l'admin.");
+      await onLogin();
+    } catch(e) { return refuser("Erreur : "+e.message); }
   };
 
   const handleRegister = async () => {
@@ -327,25 +325,26 @@ function AuthModal({ onLogin }) {
     if (pwd!==pwd2) { setError("Les mots de passe ne correspondent pas."); return; }
     if (pwd.length<6) { setError("Mot de passe trop court (6 caractères minimum)."); return; }
     if (!regEmail.includes("@")) { setError("Email invalide."); return; }
-    setPending(true); setError("");
+    const email = regEmail.trim().toLowerCase();
+    setPending(true); setError(""); setInfo("");
+    const refuser = async msg => { await signOut(); setError(msg); setPending(false); };
     try {
-      const users = await db.get("budgy_users_v1") || [];
-      if (users.find(u=>(u.email||"").toLowerCase()===regEmail.trim().toLowerCase())) {
-        setError("Cet email est déjà utilisé."); setPending(false); return;
+      if (await rpc("budgy_email_taken", { p_email:email })) return refuser("Cet email est déjà utilisé.");
+      try { await signUp(email, pwd); }
+      catch(e) {
+        if (!dejaInscrit(e)) throw e;
+        try { await signIn(email, pwd); } catch { return refuser("Cet email est déjà utilisé."); }
       }
-      const hash = await hashPassword(pwd);
-      const fn = fmtPrenom(firstName), ln = fmtNom(lastName);
-      const newUser = { id:"U-"+Date.now(), firstName:fn, lastName:ln, name:fn+" "+ln, email:regEmail.trim().toLowerCase(), role:"user", hash, approved:false };
-      await db.set("budgy_users_v1",[...users, newUser]);
-      setError(""); setTab("login");
-      setPwd(""); setPwd2(""); setLoginEmail(regEmail.trim().toLowerCase());
+      if (!(await rpc("budgy_register", { p_first:fmtPrenom(firstName), p_last:fmtNom(lastName) }))) return refuser("Cet email est déjà utilisé.");
+      await signOut();
+      setTab("login"); setPwd(""); setPwd2(""); setLoginEmail(email);
       setFirstName(""); setLastName(""); setRegEmail("");
-    } catch(e) { setError("Erreur : "+e.message); }
-    setPending(false);
+      setInfo("Compte créé : en attente de validation par l'admin."); setPending(false);
+    } catch(e) { return refuser("Erreur : "+e.message); }
   };
 
   const tabBtn = (t,l) => (
-    <button onClick={()=>{setTab(t);setError("");}} style={{ flex:1, background:tab===t?"#3b82f6":"rgba(255,255,255,0.05)", border:tab===t?"none":"1px solid rgba(255,255,255,0.1)", color:tab===t?"#fff":"#94a3b8", borderRadius:8, padding:"9px 0", cursor:"pointer", fontSize:14, fontWeight:tab===t?700:400 }}>{l}</button>
+    <button onClick={()=>{setTab(t);setError("");setInfo("");}} style={{ flex:1, background:tab===t?"#3b82f6":"rgba(255,255,255,0.05)", border:tab===t?"none":"1px solid rgba(255,255,255,0.1)", color:tab===t?"#fff":"#94a3b8", borderRadius:8, padding:"9px 0", cursor:"pointer", fontSize:14, fontWeight:tab===t?700:400 }}>{l}</button>
   );
 
   return (
@@ -362,7 +361,7 @@ function AuthModal({ onLogin }) {
         <div style={{ display:"flex", flexDirection:"column", gap:14 }}>
           {tab==="login"?(
             <div>
-              <label style={lbl}>Login</label>
+              <label style={lbl}>Email</label>
               <input value={loginEmail} onChange={e=>setLoginEmail(e.target.value)} placeholder="" style={inp} onKeyDown={e=>e.key==="Enter"&&handleLogin()} autoFocus />
             </div>
           ):(
@@ -388,6 +387,7 @@ function AuthModal({ onLogin }) {
             </div>
           )}
           {error&&<div style={{ color:"#fca5a5", fontSize:13, background:"rgba(239,68,68,0.1)", border:"1px solid rgba(239,68,68,0.3)", borderRadius:8, padding:"10px 14px" }}>{error}</div>}
+          {info&&<div style={{ color:"#86efac", fontSize:13, background:"rgba(34,197,94,0.1)", border:"1px solid rgba(34,197,94,0.3)", borderRadius:8, padding:"10px 14px" }}>{info}</div>}
           <button onClick={tab==="login"?handleLogin:handleRegister} disabled={pending}
             style={{ ...btnP, opacity:pending?0.6:1, cursor:pending?"wait":"pointer", marginTop:4 }}>
             {pending?"...":(tab==="login"?"Se connecter":"Créer le compte")}
@@ -406,38 +406,32 @@ function AdminPanel({ currentUser, onClose }) {
   const [newEmail, setNewEmail] = useState({});
   const [msg, setMsg] = useState("");
 
-  useEffect(()=>{ db.get("budgy_users_v1").then(u=>setUsers(u||[])); },[]);
-
-  const refresh = () => db.get("budgy_users_v1").then(u=>setUsers(u||[]));
-
-  const approve = async (id) => {
-    const next = users.map(u=>u.id===id?{...u,approved:true}:u);
-    await db.set("budgy_users_v1",next); setUsers(next); setMsg("Compte approuvé.");
+  const refresh = () => db.get("budgy_users_v1").then(u=>setUsers(u||[])).catch(e=>setMsg("Erreur : "+e.message));
+  useEffect(()=>{ refresh(); },[]);
+  const action = async (fn, args, ok) => {
+    try { await rpc(fn, args); await refresh(); setMsg(ok); return true; }
+    catch(e) { setMsg("Erreur : "+e.message); return false; }
   };
+
+  const approve = id => action("budgy_admin_approve", { p_id:id }, "Compte approuvé.");
   const remove = async (id) => {
     if (id===ADMIN_ID) { setMsg("Impossible de supprimer l'admin."); return; }
-    const next = users.filter(u=>u.id!==id);
-    await db.set("budgy_users_v1",next); setUsers(next); setMsg("Compte supprimé.");
+    await action("budgy_admin_delete", { p_id:id }, "Compte supprimé.");
   };
   const changePassword = async (id) => {
     const pwd = newPwd[id]||"";
     if (pwd.length<6) { setMsg("Mot de passe trop court."); return; }
-    const hash = await hashPassword(pwd);
-    const next = users.map(u=>u.id===id?{...u,hash}:u);
-    await db.set("budgy_users_v1",next); setUsers(next);
-    setNewPwd(p=>({...p,[id]:""})); setMsg("Mot de passe mis à jour.");
+    if (await action("budgy_admin_set_password", { p_id:id, p_password:pwd }, "Mot de passe mis à jour.")) setNewPwd(p=>({...p,[id]:""}));
   };
   const updateEmail = async (id) => {
     const email = (newEmail[id]!==undefined?newEmail[id]:users.find(u=>u.id===id)?.email||"").trim().toLowerCase();
     if (!email||!email.includes("@")) { setMsg("Email invalide."); return; }
-    const next = users.map(u=>u.id===id?{...u,email}:u);
-    await db.set("budgy_users_v1",next); setUsers(next);
-    setNewEmail(p=>({...p,[id]:undefined})); setMsg("Email mis à jour.");
+    if (await action("budgy_admin_set_email", { p_id:id, p_email:email }, "Email mis à jour.")) setNewEmail(p=>({...p,[id]:undefined}));
   };
 
   const exportData = async () => {
     const ops = await db.get("promo_ops_v1") || [];
-    const usersData = (await db.get("budgy_users_v1") || []).map(u=>({...u, hash:"[REDACTED]"}));
+    const usersData = await db.get("budgy_users_v1") || [];
     const bundle = { version:1, exportedAt:new Date().toISOString(), ops, users:usersData };
     const blob = new Blob([JSON.stringify(bundle, null, 2)], {type:"application/json"});
     const url = URL.createObjectURL(blob);
@@ -1673,30 +1667,23 @@ function UserProfileModal({ currentUser, onClose, onLogout }) {
   const [msg, setMsg] = useState("");
 
   useEffect(()=>{
-    db.get("budgy_users_v1").then(users=>{
-      const me = (users||[]).find(u=>u.id===currentUser.id);
+    rpc("budgy_me").then(me=>{
       if(me?.email) setEmail(me.email);
       if(me?.firstName) setProfFirstName(me.firstName);
       if(me?.lastName) setProfLastName(me.lastName);
-    });
+    }).catch(e=>setMsg("Erreur : "+e.message));
   },[]);
 
   const save = async () => {
-    const users = await db.get("budgy_users_v1") || [];
-    let next = [...users];
-    const fn = fmtPrenom(profFirstName), ln = fmtNom(profLastName);
-    const newName = [fn, ln].filter(Boolean).join(" ") || currentUser.name;
     if (newPwd) {
       if (newPwd.length < 6) { setMsg("Mot de passe trop court (6 min)."); return; }
       if (newPwd !== newPwd2) { setMsg("Les mots de passe ne correspondent pas."); return; }
-      const hash = await hashPassword(newPwd);
-      next = next.map(u => u.id === currentUser.id ? { ...u, hash, email, firstName:fn, lastName:ln, name:newName } : u);
-    } else {
-      next = next.map(u => u.id === currentUser.id ? { ...u, email, firstName:fn, lastName:ln, name:newName } : u);
     }
-    await db.set("budgy_users_v1", next);
-    session.set({ ...currentUser, name:newName });
-    setMsg("Profil mis à jour !"); setNewPwd(""); setNewPwd2("");
+    try {
+      await rpc("budgy_update_profile", { p_first:fmtPrenom(profFirstName), p_last:fmtNom(profLastName), p_email:email });
+      if (newPwd) await authCall("user", { password:newPwd }, await accessToken(), "PUT");
+      setMsg("Profil mis à jour !"); setNewPwd(""); setNewPwd2("");
+    } catch(e) { setMsg("Erreur : "+e.message); }
   };
 
   const changePhoto = (file) => {
@@ -1765,15 +1752,33 @@ function App() {
   const [pendingCount, setPendingCount] = useState(0);
   const [allUsers, setAllUsers] = useState([]);
 
-  useEffect(()=>{
-    Promise.all([db.get("promo_ops_v1"), Promise.resolve(session.get()), db.get("budgy_users_v1")]).then(([o, sessionData, users])=>{
-      setOps(o||[]);
-      if (sessionData?.id) setCurrentUser(sessionData);
-      const allU=users||[];
+  const [loadError, setLoadError] = useState("");
+  const [saveError, setSaveError] = useState("");
+  const load = async () => {
+    setLoadError("");
+    try {
+      try { localStorage.removeItem("budgy_session_v1"); } catch {} // ancienne session, sans valeur pour la base
+      if (!auth.get()) { setCurrentUser(null); setLoading(false); return; }
+      const me = await rpc("budgy_me");
+      if (!me || !me.approved) { await signOut(); setCurrentUser(null); setLoading(false); return; }
+      const [o, users] = await Promise.all([db.get("promo_ops_v1"), db.get("budgy_users_v1")]);
+      opsRef.current = o; setOps(o);
+      const allU = users||[];
       setAllUsers(allU.filter(u=>u.approved));
       setPendingCount(allU.filter(u=>!u.approved&&u.id!==ADMIN_ID).length);
-      setLoading(false);
-    }).catch(()=>setLoading(false));
+      setCurrentUser({ id:me.id, name:fullName(me)||me.name||me.email, role:me.role });
+    } catch(e) {
+      if (!auth.get()) setCurrentUser(null); else setLoadError(e.message);
+    }
+    setLoading(false);
+  };
+  useEffect(()=>{ load(); },[]);
+  useEffect(()=>{
+    const expired = () => setCurrentUser(null);
+    const failed = e => setSaveError(e.detail||"erreur inconnue");
+    window.addEventListener("budgy-session-expired", expired);
+    window.addEventListener("budgy-save-error", failed);
+    return ()=>{ window.removeEventListener("budgy-session-expired", expired); window.removeEventListener("budgy-save-error", failed); };
   },[]);
 
   const defaultFiltersApplied = useRef(false);
@@ -1794,7 +1799,7 @@ function App() {
   const isAdmin = currentUser?.role==="admin";
   const canEdit = (op) => isAdmin || op.createdBy===currentUser?.id;
 
-  const persist=next=>{ opsRef.current=next; setOps(next); db.set("promo_ops_v1",next); };
+  const persist=next=>{ opsRef.current=next; setOps(next); setSaveError(""); db.set("promo_ops_v1",next); };
 
   // ─── Retour de Claude après programmation back-office ───
   // Claude ouvre budgy…#programme-<id>. Si un autre onglet Budgy est ouvert, c'est lui qui enregistre (son état fait foi) ;
@@ -1826,7 +1831,7 @@ function App() {
   };
   useEffect(()=>{
     const a=arHash.current;
-    if (!a||loading) return;
+    if (!a||loading||!currentUser) return;
     arHash.current=null;
     history.replaceState(null,"",window.location.pathname+window.location.search);
     const opName=o=>[o?.marque, o?.idPartner||o?.idLdlc].filter(Boolean).join(" ")||a.opId;
@@ -1841,7 +1846,7 @@ function App() {
       const n=acked!=null?acked:(r?.n||0);
       setBoBanner({ ok:true, text:`${n} ${a.kind==="ha"?`prix d'achat renseigné${n>1?"s":""}`:`réf LDLC renseignée${n>1?"s":""}`} dans l'opération ${opName(op)}.${acked!=null?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
     }, 1200);
-  },[loading]);
+  },[loading, currentUser]);
   useEffect(()=>{
     let ch; try { ch=new BroadcastChannel("budgy"); } catch { return; }
     ch.onmessage=e=>{
@@ -1853,7 +1858,7 @@ function App() {
   },[]);
   useEffect(()=>{
     const opId=boHash.current;
-    if (!opId||loading) return;
+    if (!opId||loading||!currentUser) return;
     boHash.current=null;
     history.replaceState(null,"",window.location.pathname+window.location.search);
     const opName=o=>[o?.marque, o?.idPartner||o?.idLdlc].filter(Boolean).join(" ")||opId;
@@ -1866,7 +1871,7 @@ function App() {
       if (!acked) applyBoDone(opId);
       setBoBanner({ ok:true, text:`Opération ${opName(op)} passée en « programmé » (${displayDate(today())}).${acked?" Mise à jour faite dans l'onglet Budgy déjà ouvert : tu peux fermer cet onglet.":""}` });
     }, 1200);
-  },[loading]);
+  },[loading, currentUser]);
   const toggleRapport=(opId,val)=>{
     const d=val?new Date().toISOString().slice(0,10):null;
     const next=ops.map(o=>o.id===opId?{...o,rapportDate:d}:o);
@@ -1886,7 +1891,7 @@ function App() {
     persist(idx>=0?cur.map((o,i)=>i===idx?toSave:o):[...cur,toSave]);
   };
   const doDelete=()=>{ persist(ops.filter(o=>o.id!==confirmDelete)); setConfirmDelete(null); };
-  const handleLogout=()=>{ session.set(null); setCurrentUser(null); };
+  const handleLogout=async()=>{ await signOut(); window.location.reload(); };
 
   const allOps=ops.map(o=>({...o,status:statusOf(o)}));
 
@@ -2092,10 +2097,21 @@ function App() {
   };
 
   if (loading) return <div style={{ minHeight:"100vh", background:"#000", display:"flex", alignItems:"center", justifyContent:"center", color:"#475569", fontSize:16 }}>Chargement…</div>;
-  if (!currentUser) return <AuthModal onLogin={u=>setCurrentUser(u)} />;
+  if (loadError) return (
+    <div style={{ minHeight:"100vh", background:"#000", display:"flex", flexDirection:"column", gap:14, alignItems:"center", justifyContent:"center", color:"#fca5a5", fontSize:15, padding:20, textAlign:"center" }}>
+      <div>Impossible de charger les données : {loadError}</div>
+      <button onClick={()=>{ setLoading(true); load(); }} style={btnP}>Réessayer</button>
+      <button onClick={handleLogout} style={btnG}>Se déconnecter</button>
+    </div>
+  );
+  if (!currentUser) return <AuthModal onLogin={load} />;
 
   return (
     <>
+    {saveError&&<div style={{ position:"fixed", bottom:16, left:"50%", transform:"translateX(-50%)", zIndex:6000, background:"#fecaca", color:"#450a0a", border:"2px solid #dc2626", borderRadius:10, padding:"10px 16px", fontSize:14, fontWeight:700, display:"flex", gap:12, alignItems:"center" }}>
+      <span>⚠️ Dernière modification NON enregistrée ({saveError})</span>
+      <button onClick={()=>persist(opsRef.current)} style={btnP}>Réessayer</button>
+    </div>}
     {boBanner&&<div style={{ position:"fixed", top:12, left:"50%", transform:"translateX(-50%)", zIndex:3000, background:boBanner.ok?"#bbf7d0":"#fecaca", color:boBanner.ok?"#052e16":"#450a0a", border:`2px solid ${boBanner.ok?"#16a34a":"#dc2626"}`, borderRadius:10, padding:"12px 18px", fontSize:14, fontWeight:700, display:"flex", gap:14, alignItems:"center", boxShadow:"0 6px 24px rgba(0,0,0,0.35)", maxWidth:"90vw" }}>
       <span id="budgy-bo-banner">{boBanner.ok?"✅ ":"⚠️ "}{boBanner.text}</span>
       <button onClick={()=>setBoBanner(null)} style={{ background:"none", border:"none", color:"inherit", fontSize:18, cursor:"pointer" }}>✕</button>
@@ -2285,7 +2301,7 @@ function App() {
 
       {editOp!==undefined&&<EditionModal op={editOp} onSave={saveOp} onPersist={persistOp} onDelete={id=>{ persist(opsRef.current.filter(o=>o.id!==id)); setEditOp(undefined); }} canDelete={!editOp||!editOp.id||canEdit(editOp)} onClose={()=>setEditOp(undefined)} currentUser={currentUser} allUsers={allUsers} />}
       {confirmDelete&&<ConfirmDialog message="Supprimer définitivement cette opération ?" onConfirm={doDelete} onCancel={()=>setConfirmDelete(null)} />}
-      {showAdmin&&isAdmin&&<AdminPanel currentUser={currentUser} onClose={()=>{ setShowAdmin(false); db.get("budgy_users_v1").then(u=>{ const all=u||[]; setAllUsers(all.filter(u=>u.approved)); setPendingCount(all.filter(u=>!u.approved&&u.id!==ADMIN_ID).length); }); }} />}
+      {showAdmin&&isAdmin&&<AdminPanel currentUser={currentUser} onClose={()=>{ setShowAdmin(false); db.get("budgy_users_v1").then(u=>{ const all=u||[]; setAllUsers(all.filter(u=>u.approved)); setPendingCount(all.filter(u=>!u.approved&&u.id!==ADMIN_ID).length); }).catch(()=>{}); }} />}
       {showProfile&&<UserProfileModal currentUser={currentUser} onClose={()=>setShowProfile(false)} onLogout={handleLogout} />}
     </div>
     </>
