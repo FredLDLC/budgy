@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.21.2
+- La devise est indiquée dans les titres « Budget HT » et « Budget TTC » ; colonnes élargies (« Ventes » réduite)
+
 ## v1.21.1
 - L'ID partenaire (et l'ID LDLC) ne sont plus obligatoires pour enregistrer une opération
 - Le taux de conversion s'affiche à droite du bouton « Live »
