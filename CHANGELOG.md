@@ -2,6 +2,9 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.16.4
+- Correction : « Chercher les AR » et « Programmer » indiquaient à tort que l'extension Claude in Chrome n'était pas installée (fichiers renommés par l'extension 1.0.124). Si la détection échoue, on peut désormais cliquer sur « Continuer » ; le choix est mémorisé dans le navigateur
+
 ## v1.16.3
 - Import des données : meilleure reconnaissance automatique de la colonne « Prix promo TTC » (« Promo » seul, accents et espaces insécables, priorité au prix promo sur le prix public) ; une colonne « Prix de vente » n'est plus prise pour les ventes
 
