@@ -2,6 +2,12 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.20.0
+- Bouton unique « Chercher codes AR + prix d'achat » : catalogue Webby, puis LDLC.com pour les réf LDLC absentes du catalogue (une seule demande à Claude)
+- « Importer des données » devient « Charger plusieurs lignes »
+- Colonne « Marge » (taux de marque) ; la modifier recalcule le prix promo TTC
+- Alerte avant programmation si une marge est de 5 % ou moins
+
 ## v1.19.0
 - Sécurité : la base vérifie elle-même l'identité ; sans compte approuvé, rien n'est lisible ni modifiable (scripts dans `supabase/`)
 - Connexion par e-mail (ou ADMIN) avec le mot de passe habituel ; une reconnexion est nécessaire une fois
