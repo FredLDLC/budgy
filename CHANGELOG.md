@@ -2,6 +2,10 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.21.0
+- Programmation back-office : si des promos existent aux mêmes dates, choix « Remplacer et programmer » ou « Annuler » (la promo existante est modifiée, rien n'est supprimé)
+- Aperçu intégré de la page produit remplacé par un lien sur chaque référence ; demande à Claude raccourcie (plus de collage manuel pour les grosses opérations)
+
 ## v1.20.1
 - Programmation back-office : la case Materiel.net est désormais cochée (auparavant le site était ignoré)
 
