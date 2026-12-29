@@ -86,17 +86,142 @@ const db = {
       catch(e) { console.warn("db.get failed:", k, e); return null; }
     }
     if (k === "budgy_users_v1") return await rpc("budgy_directory");
-    const rows = await rest("budgy_ops?id=eq.ops&select=data");
-    if (!rows?.length) throw new Error("Opérations inaccessibles.");
-    return rows[0].data || [];
+    return (await lireOps()).map(l=>l.data);
   },
   set: async (k, v) => {
     try {
-      if (k.startsWith("budgy_photo_")) await supaSet("budgy_photos", { user_id:k.replace("budgy_photo_",""), photo:v });
-      else await supaSet("budgy_ops", { id:"ops", data:v });
+      await supaSet("budgy_photos", { user_id:k.replace("budgy_photo_",""), photo:v });
     } catch(e) { console.warn("db.set failed:", k, e); window.dispatchEvent(new CustomEvent("budgy-save-error", { detail:e.message })); }
   },
 };
+
+// ─── Travail à plusieurs ──────────────────────────────────────────────────────
+// Une ligne par opération dans la base. On n'envoie que ce qu'on a changé (avant → après) : la base
+// l'applique sur la version la plus récente, sans toucher à ce que les collègues ont saisi entre-temps.
+const net = v => JSON.parse(JSON.stringify(v));
+function egal(a, b) {
+  if (a===b) return true;
+  if (!a||!b||typeof a!=="object"||typeof b!=="object"||Array.isArray(a)!==Array.isArray(b)) return false;
+  const ka = Object.keys(a).filter(k=>a[k]!==undefined), kb = Object.keys(b).filter(k=>b[k]!==undefined);
+  return ka.length===kb.length && ka.every(k=>egal(a[k], b[k]));
+}
+const idLigne = () => Math.random().toString(36).slice(2,8)+Date.now().toString(36).slice(-4);
+// Chaque ligne produit porte un identifiant : c'est lui qui permet de réunir deux saisies simultanées
+const avecIds = op => !op?.products||op.products.every(p=>p._id) ? op : { ...op, products:op.products.map(p=>p._id?p:{ ...p, _id:idLigne() }) };
+function fusionChamps(actuel, avant, apres) {
+  const r = {};
+  for (const k of new Set([...Object.keys(actuel), ...Object.keys(avant), ...Object.keys(apres)])) {
+    const v = egal(apres[k], avant[k]) ? actuel[k] : apres[k];
+    if (v!==undefined) r[k] = v;
+  }
+  return r;
+}
+// Applique mes changements (avant → apres) sur la version actuelle. Même règle que dans la base.
+function fusion(actuel, avant, apres) {
+  const parId = l => new Map((l||[]).map(p=>[p._id, p]));
+  const a = parId(actuel.products), b = parId(avant.products), c = parId(apres.products);
+  const products = [];
+  for (const p of actuel.products||[]) {
+    if (c.has(p._id)) products.push(fusionChamps(p, b.get(p._id)||p, c.get(p._id)));
+    else if (!b.has(p._id)) products.push(p); // ligne ajoutée par quelqu'un d'autre
+  }
+  for (const p of apres.products||[]) if (!a.has(p._id) && !egal(p, b.get(p._id))) products.push(p);
+  return { ...fusionChamps(actuel, avant, apres), products };
+}
+
+// Garde, pour chaque opération, la dernière version confirmée par la base et la version affichée.
+function creerMagasin({ envoyer, effacer, onChange, onErreur }) {
+  const base = new Map(), local = new Map(), enCours = new Map(), echecs = new Set(), effacees = new Set();
+  let compteur = 0, message = "";
+  const publier = () => onChange([...local.values()]);
+  const signaler = m => { if (m) message = m; onErreur(echecs.size ? message : ""); };
+  const effacement = async id => {
+    try { await effacer(id); echecs.delete(id); base.delete(id); signaler(); }
+    catch(e) { echecs.add(id); signaler(e.message); }
+    compteur++;
+  };
+  const envoi = async id => {
+    if (enCours.has(id) || !local.has(id)) return;
+    const data = local.get(id), avant = base.get(id)||null;
+    if (avant && egal(avant, data)) { if (echecs.delete(id)) signaler(); return; }
+    enCours.set(id, data); compteur++;
+    let res;
+    try { res = await envoyer(id, avant, data); }
+    catch(e) { enCours.delete(id); compteur++; echecs.add(id); signaler(e.message); return; }
+    enCours.delete(id); compteur++; echecs.delete(id); signaler();
+    if (effacees.has(id)) return effacement(id); // supprimée pendant l'envoi
+    if (res.supprimee) { base.delete(id); local.delete(id); publier(); return; }
+    base.set(id, res.data);
+    if (local.has(id)) local.set(id, fusion(res.data, data, local.get(id)));
+    publier();
+    envoi(id); // saisies faites pendant l'envoi
+  };
+  const reessayer = () => { for (const id of [...echecs]) effacees.has(id) ? effacement(id) : envoi(id); };
+  return {
+    charger(lignes) {
+      const gardees = [...echecs].filter(id=>local.has(id)).map(id=>({ id, avant:base.get(id), moi:local.get(id) }));
+      base.clear(); local.clear();
+      for (const l of lignes) if (!l.deleted_at && !effacees.has(l.id)) { base.set(l.id, l.data); local.set(l.id, l.data); }
+      for (const { id, avant, moi } of gardees) local.set(id, base.has(id) ? fusion(base.get(id), avant||base.get(id), moi) : moi);
+      publier();
+    },
+    // Nouveautés lues dans la base (saisies des collègues)
+    recevoir(lignes) {
+      let change = false;
+      for (const l of lignes) {
+        if (effacees.has(l.id)) continue;
+        if (l.deleted_at) { base.delete(l.id); if (local.delete(l.id)) change = true; continue; }
+        const connu = base.get(l.id);
+        if (connu && egal(connu, l.data)) continue;
+        const moi = local.get(l.id);
+        local.set(l.id, moi ? fusion(l.data, connu||moi, moi) : l.data);
+        base.set(l.id, l.data); change = true;
+      }
+      if (change) publier();
+      reessayer();
+    },
+    // avant = la version sur laquelle la modification a été faite (null pour une nouvelle opération)
+    modifier(avant, apres) {
+      const op = net(avecIds(apres)), actuel = local.get(op.id);
+      local.set(op.id, actuel&&avant ? fusion(actuel, net(avant), op) : op);
+      compteur++; publier(); envoi(op.id);
+      return local.get(op.id);
+    },
+    supprimer(id) { effacees.add(id); local.delete(id); compteur++; publier(); return effacement(id); },
+    reessayer,
+    // Fermeture de la page : on envoie sans attendre tout ce qui n'est pas confirmé
+    vider() {
+      for (const [id, v] of local) {
+        const avant = enCours.get(id)||base.get(id)||null;
+        if (!egal(avant, v)) envoyer(id, avant, v).catch(()=>{});
+      }
+    },
+    occupe: () => enCours.size>0,
+    etat: () => compteur,
+    enEchec: () => echecs.size>0,
+  };
+}
+
+// Lecture des opérations : tout au démarrage, puis seulement ce qui a changé
+async function lireOps(depuis) {
+  let tout = [];
+  for (let debut=0;;debut+=500) {
+    const page = await rest(`budgy_operations?select=id,data,updated_at,deleted_at&order=ordre&limit=500&offset=${debut}`
+      + (depuis ? `&updated_at=gt.${encodeURIComponent(depuis)}` : "&deleted_at=is.null"));
+    tout = tout.concat(page);
+    if (page.length<500) return tout;
+  }
+}
+// Repère de la dernière lecture, avec 30 s de recouvrement pour ne rien manquer
+const repere = (lignes, ancien) => {
+  const max = lignes.reduce((m,l)=>Math.max(m, Date.parse(l.updated_at)||0), 0);
+  return max ? new Date(Math.max(max-30000, Date.parse(ancien)||0)).toISOString() : ancien;
+};
+function enregistrerOp(id, avant, data) {
+  const body = JSON.stringify({ p_id:id, p_base:avant, p_data:data });
+  return rest("rpc/budgy_save_op", { method:"POST", body, keepalive:body.length<60000 });
+}
+const effacerOp = id => rest("rpc/budgy_delete_op", { method:"POST", body:JSON.stringify({ p_id:id }), keepalive:true });
 
 // ─── Live FX rate ─────────────────────────────────────────────────────────────
 const FALLBACK_RATES = { USD:0.856, CHF:0.965 };
@@ -468,7 +593,7 @@ function AdminPanel({ currentUser, onClose }) {
         const existing = await db.get("promo_ops_v1") || [];
         const existingIds = new Set(existing.map(o=>o.id));
         const newOps = bundle.ops.filter(o=>!existingIds.has(o.id));
-        await db.set("promo_ops_v1", [...existing, ...newOps]);
+        for (const o of newOps) await enregistrerOp(o.id, null, net(avecIds(o)));
         setMsg("Import réussi : "+newOps.length+" nouvelle(s) opération(s), "+(bundle.ops.length-newOps.length)+" ignorée(s) (déjà présentes).");
       } catch(err) { setMsg("Erreur d'import : "+err.message); }
     };
@@ -874,8 +999,8 @@ function exportPdf(op) {
 
 
 // Version de Budgy : à mettre à jour à chaque version (sert à détecter un onglet ouvert sur une ancienne version).
-const BUDGY_VERSION = "1.21.4";
-const BUDGY_DATE = "28/12/2026 16:07"; // date et heure du push sur GitHub, mise à jour à chaque version
+const BUDGY_VERSION = "1.22.0";
+const BUDGY_DATE = "29/12/2026 16:10"; // date et heure du push sur GitHub, mise à jour à chaque version
 
 // Détection de l'extension Claude in Chrome. Chrome ne laisse une page voir que les fichiers qu'une extension expose
 // explicitement ; ceux de Claude in Chrome portent une empreinte qui change à chaque mise à jour (pas de fichier stable).
@@ -1017,10 +1142,12 @@ function buildCatPrompt(form, lignes) {
 }
 
 // ─── Edition Modal ────────────────────────────────────────────────────────────
-function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose, currentUser, allUsers=[], fetchRate }) {
+function EditionModal({ op, trouver, onDisparue, onSave, onPersist, onDelete, canDelete=true, onClose, currentUser, allUsers=[], fetchRate }) {
   const isNew = !op?.id;
   const blank = { id:"", idLdlc:"", idPartner:"", fournisseur:"", marque:"", acheteur:currentUser?.name||"", contact:"", enseignes:[], dateStart:"", dateEnd:"", currency:"EUR", fxRate:1, docLdlc:"", docPartner:"", rapportDate:null, products:[], notes:"", prixBarre:true, backofficeDate:null };
-  const [form, setForm] = useState(isNew?blank:{ ...blank, ...op, acheteur:op.acheteur||"" });
+  const depart = avecIds(isNew?blank:{ ...blank, ...op, acheteur:op.acheteur||"" });
+  const [form, setFormBrut] = useState(depart);
+  const setForm = u => setFormBrut(f => avecIds(typeof u==="function" ? u(f) : u));
   const [showPaste, setShowPaste] = useState(false);
   const [refsCopied, setRefsCopied] = useState(false);
   const copyLdlcRefs = async () => {
@@ -1042,12 +1169,12 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
   const [rapportReconfirm, setRapportReconfirm] = useState(false);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const [fetchingRate, setFetchingRate] = useState(false);
-  const initialForm = useRef(JSON.stringify(isNew?blank:{...blank,...op,acheteur:op?.acheteur||""}));
-  const isDirty = JSON.stringify(form) !== initialForm.current;
+  const reference = useRef(depart); // version enregistrée sur laquelle la saisie en cours est basée
+  const isDirty = !egal(net(form), net(reference.current));
   // Fermeture (croix, clic en dehors, Échap) : enregistrement automatique. Si l'opération est incomplète, on prévient.
   const tryClose = () => {
     if (!isDirty||deletedRef.current) return onClose();
-    if (valid) return onSave({...form,id:form.id||genId(),totalDu:totalHT||null});
+    if (valid) return onSave({...form,id:form.id||genId(),totalDu:totalHT||null}, connue.current?reference.current:null);
     setConfirmLeave(true);
   };
 
@@ -1090,46 +1217,25 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
   const ensureSavedForBackoffice=()=>{
     if (deletedRef.current) return form.id;
     const saved={...form, id:form.id||genId(), totalDu:totalHT||null};
-    setForm(saved);
-    initialForm.current=JSON.stringify(saved);
-    onPersist(saved);
+    const enregistree = onPersist(saved, connue.current?reference.current:null);
+    connue.current = true;
+    reference.current = { ...blank, ...enregistree };
+    setForm(reference.current);
     return saved.id;
   };
-  // Retour de Claude : l'opération a été programmée (événement envoyé par App)
+  // Modifications venues d'ailleurs (collègues, retours de Claude) : intégrées sans écraser la saisie en cours
+  const connue = useRef(!isNew);
+  const direct = form.id ? trouver(form.id) : undefined;
   useEffect(()=>{
-    const h=e=>{
-      const { opId, date } = e.detail||{};
-      if (!opId||opId!==form.id) return;
-      setForm(f=>({...f, backofficeDate:date}));
-      try { initialForm.current=JSON.stringify({...JSON.parse(initialForm.current), backofficeDate:date}); } catch {}
-    };
-    window.addEventListener("budgy-bo-done", h);
-    return ()=>window.removeEventListener("budgy-bo-done", h);
-  },[form.id]);
-  // Retour de Claude : réf LDLC trouvées sur LDLC.com (événement envoyé par App)
-  useEffect(()=>{
-    const h=e=>{
-      const { opId, map } = e.detail||{};
-      if (!opId||opId!==form.id||!map) return;
-      const fill=prods=>(prods||[]).map(p=>!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]?{...p, refLdlc:map[p.sku.trim()]}:p);
-      setForm(f=>({...f, products:fill(f.products)}));
-      try { const i=JSON.parse(initialForm.current); initialForm.current=JSON.stringify({...i, products:fill(i.products)}); } catch {}
-    };
-    window.addEventListener("budgy-ar-done", h);
-    return ()=>window.removeEventListener("budgy-ar-done", h);
-  },[form.id]);
-
-  // Retour de Claude : réf LDLC et prix d'achat lus dans le catalogue
-  useEffect(()=>{
-    const h=e=>{
-      const { opId, map } = e.detail||{};
-      if (!opId||opId!==form.id||!map) return;
-      setForm(f=>({...f, products:fillCat(f.products,map)}));
-      try { const i=JSON.parse(initialForm.current); initialForm.current=JSON.stringify({...i, products:fillCat(i.products,map)}); } catch {}
-    };
-    window.addEventListener("budgy-cat-done", h);
-    return ()=>window.removeEventListener("budgy-cat-done", h);
-  },[form.id]);
+    if (!direct) {
+      if (connue.current && !deletedRef.current) { deletedRef.current=true; onDisparue(); }
+      return;
+    }
+    connue.current = true;
+    const avant = reference.current, recue = { ...blank, ...direct, acheteur:direct.acheteur||"" };
+    reference.current = recue;
+    setForm(f=>fusion(recue, avant, f));
+  },[direct]);
 
   const handlePasteApply=(rows,currency)=>{
     // Compute everything synchronously outside setForm
@@ -1458,7 +1564,7 @@ function EditionModal({ op, onSave, onPersist, onDelete, canDelete=true, onClose
                 </thead>
                 <tbody>
                   {form.products.map((p,i)=>(
-                    <tr key={i}>
+                    <tr key={p._id||i}>
                       {COLS.map(c=>(
                         <td key={c.key} style={{ padding:"3px 3px" }}>
                           {c.key==="_web"?(
@@ -1768,6 +1874,34 @@ function App() {
 
   const [loadError, setLoadError] = useState("");
   const [saveError, setSaveError] = useState("");
+  const opsRef = useRef([]);
+  const curseur = useRef("");
+  const magasinRef = useRef(null);
+  if (!magasinRef.current) magasinRef.current = creerMagasin({ envoyer:enregistrerOp, effacer:effacerOp, onChange:l=>{ opsRef.current=l; setOps(l); }, onErreur:setSaveError });
+  const magasin = magasinRef.current;
+  // Saisies des collègues : relevées toutes les 10 secondes et au retour sur la page
+  const actualiser = async () => {
+    if (document.hidden) return;
+    const avant = magasin.etat();
+    try {
+      const lignes = await lireOps(curseur.current||"1970-01-01T00:00:00Z");
+      if (magasin.etat()!==avant || magasin.occupe()) return; // un enregistrement est passé entre-temps : au prochain tour
+      magasin.recevoir(lignes);
+      curseur.current = repere(lignes, curseur.current);
+    } catch {}
+  };
+  useEffect(()=>{
+    if (!currentUser) return;
+    const t = setInterval(actualiser, 10000);
+    const retour = () => actualiser();
+    const fermeture = () => magasin.vider();
+    const quitter = e => { if (magasin.enEchec()) { e.preventDefault(); e.returnValue=""; } };
+    window.addEventListener("focus", retour);
+    document.addEventListener("visibilitychange", retour);
+    window.addEventListener("pagehide", fermeture);
+    window.addEventListener("beforeunload", quitter);
+    return ()=>{ clearInterval(t); window.removeEventListener("focus", retour); document.removeEventListener("visibilitychange", retour); window.removeEventListener("pagehide", fermeture); window.removeEventListener("beforeunload", quitter); };
+  },[currentUser]);
   const load = async () => {
     setLoadError("");
     try {
@@ -1775,8 +1909,9 @@ function App() {
       if (!auth.get()) { setCurrentUser(null); setLoading(false); return; }
       const me = await rpc("budgy_me");
       if (!me || !me.approved) { await signOut(); setCurrentUser(null); setLoading(false); return; }
-      const [o, users] = await Promise.all([db.get("promo_ops_v1"), db.get("budgy_users_v1")]);
-      opsRef.current = o; setOps(o);
+      const [lignes, users] = await Promise.all([lireOps(), db.get("budgy_users_v1")]);
+      magasin.charger(lignes);
+      curseur.current = repere(lignes, curseur.current);
       const allU = users||[];
       setAllUsers(allU.filter(u=>u.approved));
       setPendingCount(allU.filter(u=>!u.approved&&u.id!==ADMIN_ID).length);
@@ -1789,7 +1924,7 @@ function App() {
   useEffect(()=>{ load(); },[]);
   useEffect(()=>{
     const expired = () => setCurrentUser(null);
-    const failed = e => setSaveError(e.detail||"erreur inconnue");
+    const failed = e => setSaveError(e.detail||"erreur inconnue"); // photo de profil
     window.addEventListener("budgy-session-expired", expired);
     window.addEventListener("budgy-save-error", failed);
     return ()=>{ window.removeEventListener("budgy-session-expired", expired); window.removeEventListener("budgy-save-error", failed); };
@@ -1813,20 +1948,18 @@ function App() {
   const isAdmin = currentUser?.role==="admin";
   const canEdit = (op) => isAdmin || op.createdBy===currentUser?.id;
 
-  const persist=next=>{ opsRef.current=next; setOps(next); setSaveError(""); db.set("promo_ops_v1",next); };
+  // Modifie quelques champs d'une opération : seuls ceux-là sont envoyés
+  const changer = (op, champs) => magasin.modifier(op, { ...op, ...champs });
 
   // ─── Retour de Claude après programmation back-office ───
   // Claude ouvre budgy…#programme-<id>. Si un autre onglet Budgy est ouvert, c'est lui qui enregistre (son état fait foi) ;
   // sinon cet onglet enregistre lui-même après avoir chargé les opérations.
-  const opsRef = useRef(ops);
-  useEffect(()=>{ opsRef.current=ops; },[ops]);
   const [boBanner, setBoBanner] = useState(null);
   const applyBoDone=opId=>{
     const date=today();
     const op=opsRef.current.find(o=>o.id===opId);
     if (!op) return null;
-    persist(opsRef.current.map(o=>o.id===opId?{...o, backofficeDate:date}:o));
-    window.dispatchEvent(new CustomEvent("budgy-bo-done", { detail:{ opId, date } }));
+    changer(op, { backofficeDate:date });
     return op;
   };
   const boHash = useRef((window.location.hash.match(/^#programme-(.+)$/)||[])[1]||null);
@@ -1839,8 +1972,7 @@ function App() {
     let n=0;
     const products=kind==="cat" ? fillCat(op.products,map) : (op.products||[]).map(p=>{ const ar=!(p.refLdlc||"").trim()&&map[(p.sku||"").trim()]; return ar?{...p, refLdlc:ar}:p; });
     products.forEach((p,i)=>{ if (p!==op.products[i]) n++; });
-    if (n) persist(opsRef.current.map(o=>o.id===opId?{...o, products}:o));
-    window.dispatchEvent(new CustomEvent(`budgy-${kind}-done`, { detail:{ opId, map } }));
+    if (n) changer(op, { products });
     return { op, n };
   };
   useEffect(()=>{
@@ -1888,23 +2020,14 @@ function App() {
   },[loading, currentUser]);
   const toggleRapport=(opId,val)=>{
     const d=val?new Date().toISOString().slice(0,10):null;
-    const next=ops.map(o=>o.id===opId?{...o,rapportDate:d}:o);
-    persist(next);
+    const op=opsRef.current.find(o=>o.id===opId);
+    if (op) changer(op, { rapportDate:d });
   };
-  const saveOp=op=>{
-    const toSave={...op, id:op.id||genId(), createdBy:op.createdBy||currentUser?.id, acheteur:op.acheteur||currentUser?.name||""};
-    const idx=ops.findIndex(o=>o.id===toSave.id);
-    persist(idx>=0?ops.map((o,i)=>i===idx?toSave:o):[...ops,toSave]);
-    setEditOp(undefined);
-  };
+  const completer = op => ({ ...op, id:op.id||genId(), createdBy:op.createdBy||currentUser?.id, acheteur:op.acheteur||currentUser?.name||"" });
+  const saveOp=(op, avant)=>{ magasin.modifier(avant, completer(op)); setEditOp(undefined); };
   // Enregistre sans fermer la fenêtre d'édition (ex. avant l'envoi à Claude)
-  const persistOp=op=>{
-    const toSave={...op, id:op.id||genId(), createdBy:op.createdBy||currentUser?.id, acheteur:op.acheteur||currentUser?.name||""};
-    const cur=opsRef.current;
-    const idx=cur.findIndex(o=>o.id===toSave.id);
-    persist(idx>=0?cur.map((o,i)=>i===idx?toSave:o):[...cur,toSave]);
-  };
-  const doDelete=()=>{ persist(ops.filter(o=>o.id!==confirmDelete)); setConfirmDelete(null); };
+  const persistOp=(op, avant)=>magasin.modifier(avant, completer(op));
+  const doDelete=()=>{ magasin.supprimer(confirmDelete); setConfirmDelete(null); };
   const handleLogout=async()=>{ await signOut(); window.location.reload(); };
 
   const allOps=ops.map(o=>({...o,status:statusOf(o)}));
@@ -2124,7 +2247,7 @@ function App() {
     <>
     {saveError&&<div style={{ position:"fixed", bottom:16, left:"50%", transform:"translateX(-50%)", zIndex:6000, background:"#fecaca", color:"#450a0a", border:"2px solid #dc2626", borderRadius:10, padding:"10px 16px", fontSize:14, fontWeight:700, display:"flex", gap:12, alignItems:"center" }}>
       <span>⚠️ Dernière modification NON enregistrée ({saveError})</span>
-      <button onClick={()=>persist(opsRef.current)} style={btnP}>Réessayer</button>
+      <button onClick={()=>magasin.reessayer()} style={btnP}>Réessayer</button>
     </div>}
     {boBanner&&<div style={{ position:"fixed", top:12, left:"50%", transform:"translateX(-50%)", zIndex:3000, background:boBanner.ok?"#bbf7d0":"#fecaca", color:boBanner.ok?"#052e16":"#450a0a", border:`2px solid ${boBanner.ok?"#16a34a":"#dc2626"}`, borderRadius:10, padding:"12px 18px", fontSize:14, fontWeight:700, display:"flex", gap:14, alignItems:"center", boxShadow:"0 6px 24px rgba(0,0,0,0.35)", maxWidth:"90vw" }}>
       <span id="budgy-bo-banner">{boBanner.ok?"✅ ":"⚠️ "}{boBanner.text}</span>
@@ -2313,7 +2436,7 @@ function App() {
         <div style={{ textAlign:"center", color:"#64748b", fontSize:11, marginTop:28 }}>Budgy v{BUDGY_VERSION} ({BUDGY_DATE})</div>
       </div>
 
-      {editOp!==undefined&&<EditionModal op={editOp} onSave={saveOp} onPersist={persistOp} onDelete={id=>{ persist(opsRef.current.filter(o=>o.id!==id)); setEditOp(undefined); }} canDelete={!editOp||!editOp.id||canEdit(editOp)} onClose={()=>setEditOp(undefined)} currentUser={currentUser} allUsers={allUsers} />}
+      {editOp!==undefined&&<EditionModal op={editOp} onSave={saveOp} onPersist={persistOp} trouver={id=>ops.find(o=>o.id===id)} onDisparue={()=>{ setEditOp(undefined); setBoBanner({ ok:false, text:"Cette opération vient d'être supprimée par un collègue." }); }} onDelete={id=>{ magasin.supprimer(id); setEditOp(undefined); }} canDelete={!editOp||!editOp.id||canEdit(editOp)} onClose={()=>setEditOp(undefined)} currentUser={currentUser} allUsers={allUsers} />}
       {confirmDelete&&<ConfirmDialog message="Supprimer définitivement cette opération ?" onConfirm={doDelete} onCancel={()=>setConfirmDelete(null)} />}
       {showAdmin&&isAdmin&&<AdminPanel currentUser={currentUser} onClose={()=>{ setShowAdmin(false); db.get("budgy_users_v1").then(u=>{ const all=u||[]; setAllUsers(all.filter(u=>u.approved)); setPendingCount(all.filter(u=>!u.approved&&u.id!==ADMIN_ID).length); }).catch(()=>{}); }} />}
       {showProfile&&<UserProfileModal currentUser={currentUser} onClose={()=>setShowProfile(false)} onLogout={handleLogout} />}

@@ -2,6 +2,12 @@
 
 Suivi de version de l'outil. Pour revenir à une version donnée : `git checkout vX.Y.Z`.
 
+## v1.22.0
+- Travail à plusieurs : chaque enregistrement ne modifie que ce qui a été changé, plus aucune page ne peut écraser le travail des autres
+- Les saisies des collègues apparaissent toutes seules (toutes les 10 secondes), y compris dans la fenêtre d'édition ouverte
+- La base conserve les versions précédentes des opérations pendant 180 jours
+- Base de données : voir `supabase/partage.sql` (retour arrière : `supabase/retour-arriere-partage.sql`, avec la v1.21.4)
+
 ## v1.21.4
 - « Prix d'achat HT (€) » : le € s'affiche aussi pour les opérations en euros
 
